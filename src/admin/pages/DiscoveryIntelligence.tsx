@@ -33,6 +33,7 @@ import {
   fetchDiscoveryMonitoring,
   fetchDiscoveryOverview,
   fetchDiscoveryReviewQueue,
+  recoverDiscoveryJobsAdmin,
   retryDiscoveryJobAdmin,
   runManualDiscoveryJob,
   saveDiscoveryBotSettings,
@@ -86,7 +87,9 @@ const EMPTY_OVERVIEW: DiscoveryOverviewPayload = {
     globalPaused: false,
     discoveryPaused: false,
     monitoringPaused: false,
+    autoPublishEnabled: false,
     dailyJobLimit: 25,
+    dailyMonitoringLimit: 50,
     maxBatchSize: 50,
     autoPublishMinConfidence: 0.85,
     autoPublishMinSources: 2,
@@ -359,6 +362,22 @@ export default function DiscoveryIntelligence() {
     }
   };
 
+  const handleRecoverJobs = async () => {
+    setBusyId('recover_jobs');
+    try {
+      const res = await recoverDiscoveryJobsAdmin();
+      toast.success(
+        `Recovered ${res.staleRecoveredCount} stale job(s) and dispatched ${res.outboxDispatchedCount} outbox job(s).`,
+      );
+      jobs.reload();
+      overview.reload();
+    } catch (err) {
+      toast.error(friendlyError(err, 'Could not recover stuck or undispatched jobs.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingSettings(true);
@@ -367,7 +386,9 @@ export default function DiscoveryIntelligence() {
         globalPaused: activeSettings.globalPaused,
         discoveryPaused: activeSettings.discoveryPaused,
         monitoringPaused: activeSettings.monitoringPaused,
+        autoPublishEnabled: activeSettings.autoPublishEnabled,
         dailyJobLimit: activeSettings.dailyJobLimit,
+        dailyMonitoringLimit: activeSettings.dailyMonitoringLimit,
         maxBatchSize: activeSettings.maxBatchSize,
         autoPublishMinConfidence: activeSettings.autoPublishMinConfidence,
         autoPublishMinSources: activeSettings.autoPublishMinSources,
@@ -541,6 +562,9 @@ export default function DiscoveryIntelligence() {
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                       Higher gap scores indicate underserved states prioritized next by the discovery scheduler.
+                      {cov.boundaryAvailableLgas
+                        ? ` Pilot geospatial boxes configured for ${cov.boundaryAvailableLgas} capital LGAs (canonical Nigeria total: ${cov.canonicalTotalLgas ?? 774} LGAs).`
+                        : ''}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -578,6 +602,7 @@ export default function DiscoveryIntelligence() {
                         <th className="px-4 py-2.5 font-bold text-right">Discovered</th>
                         <th className="px-4 py-2.5 font-bold text-right">Published Bot</th>
                         <th className="px-4 py-2.5 font-bold text-right">Gap Priority</th>
+                        <th className="px-4 py-2.5 font-bold text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -607,6 +632,19 @@ export default function DiscoveryIntelligence() {
                           </td>
                           <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-slate-800 dark:text-slate-200">
                             {row.coverageGapScore.toFixed(1)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setJobState(row.state);
+                                setJobLga('');
+                                setTab('sources');
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 rounded-md transition-colors cursor-pointer"
+                            >
+                              <Play size={10} /> Run Pilot
+                            </button>
                           </td>
                         </tr>
                       ))}
@@ -1212,10 +1250,26 @@ export default function DiscoveryIntelligence() {
 
           {/* Job History */}
           <Card className="overflow-hidden">
-            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                Recent Discovery Jobs ({jobs.data.length})
-              </h2>
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  Recent Discovery Jobs ({jobs.data.length})
+                </h2>
+                {(m.undispatchedJobs ?? 0) + (m.pausedDeferredJobs ?? 0) > 0 && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5 tabular-nums">
+                    Outbox: {m.undispatchedJobs ?? 0} undispatched · {m.pausedDeferredJobs ?? 0} paused deferred
+                  </p>
+                )}
+              </div>
+              <Btn
+                size="xs"
+                variant="outline"
+                loading={busyId === 'recover_jobs'}
+                icon={<RotateCcw size={12} />}
+                onClick={handleRecoverJobs}
+              >
+                Recover Stuck & Outbox Jobs
+              </Btn>
             </div>
             {jobs.loading ? (
               <Spinner label="Loading discovery jobs…" />
@@ -1492,6 +1546,12 @@ export default function DiscoveryIntelligence() {
                 description="Temporarily pauses periodic website/source re-verification checks."
               />
               <Toggle
+                checked={activeSettings.autoPublishEnabled}
+                onChange={(v) => setSettingsDraft({ ...activeSettings, autoPublishEnabled: v })}
+                label="Enable High-Confidence Automatic Publishing"
+                description="Disabled by default so every candidate goes to human admin review. Even when enabled, only multi-source high-confidence records with zero conflicts or duplicate flags can auto-publish, and Owner Verified is never granted automatically."
+              />
+              <Toggle
                 checked={activeSettings.aiExtractionEnabled}
                 onChange={(v) => setSettingsDraft({ ...activeSettings, aiExtractionEnabled: v })}
                 label="Enable Optional Structured AI Extraction Assist"
@@ -1500,7 +1560,7 @@ export default function DiscoveryIntelligence() {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              <Field label="Daily Job Limit (1–500)">
+              <Field label="Daily Discovery Job Limit (1–500)">
                 <input
                   type="number"
                   min={1}
@@ -1511,6 +1571,22 @@ export default function DiscoveryIntelligence() {
                     setSettingsDraft({
                       ...activeSettings,
                       dailyJobLimit: Number(e.target.value) || 25,
+                    })
+                  }
+                />
+              </Field>
+
+              <Field label="Daily Monitoring Check Limit (1–500)">
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  className={inputCls}
+                  value={activeSettings.dailyMonitoringLimit}
+                  onChange={(e) =>
+                    setSettingsDraft({
+                      ...activeSettings,
+                      dailyMonitoringLimit: Number(e.target.value) || 50,
                     })
                   }
                 />

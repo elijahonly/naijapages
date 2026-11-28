@@ -19,7 +19,11 @@ import {
 import { cleanEmail, cleanText } from '../../../lib/validation';
 import type { Bindings } from '../../../types';
 import { classifyDiscoveryError, DiscoveryJobError } from '../errors';
-import { normalizeNigerianPhone, validateSafeExternalFetchUrl } from '../normalization';
+import {
+  normalizeNigerianPhone,
+  safeExternalFetch,
+  validateSafeExternalFetchUrl,
+} from '../normalization';
 import type {
   CandidateEvidenceInput,
   DiscoveryQueryRequest,
@@ -247,16 +251,55 @@ export class RegistryFeedSourceAdapter implements DiscoverySourceAdapter {
   }
 
   async healthCheck(
-    _env: Partial<Bindings>,
-    _opts: DiscoverySourceAdapterOptions = {},
+    env: Partial<Bindings>,
+    opts: DiscoverySourceAdapterOptions = {},
   ): Promise<SourceHealthCheckResult> {
-    return {
-      ok: true,
-      sourceId: this.id,
-      endpoint: null,
-      latencyMs: 0,
-      message: 'Authorised open registry JSON feed connector ready (requires approved endpoint URL per job).',
-    };
+    const start = Date.now();
+    const probeUrl = (opts.probeUrl ?? '').trim();
+    if (!probeUrl) {
+      return {
+        ok: false,
+        configured: false,
+        sourceId: this.id,
+        endpoint: null,
+        latencyMs: Date.now() - start,
+        message: 'No approved registry feed endpoint URL is configured for health probing.',
+      };
+    }
+
+    try {
+      const safeUrl = validateSafeExternalFetchUrl(probeUrl);
+      const res = await safeExternalFetch(safeUrl, {
+        fetchImpl: opts.fetchImpl,
+        headers: {
+          'User-Agent': (env.OSM_USER_AGENT || 'NaijaPagesDiscovery/1.0 (+https://naijapages.ng)').trim(),
+          Accept: 'application/json',
+        },
+        timeoutMs: 8_000,
+        maxBytes: 16 * 1024,
+        maxRedirects: 2,
+      });
+      return {
+        ok: res.ok,
+        configured: true,
+        sourceId: this.id,
+        endpoint: res.finalUrl,
+        statusCode: res.status,
+        latencyMs: Date.now() - start,
+        message: res.ok
+          ? 'Registry feed endpoint reachable.'
+          : `Registry feed health probe returned HTTP ${res.status}.`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        configured: true,
+        sourceId: this.id,
+        endpoint: probeUrl,
+        latencyMs: Date.now() - start,
+        message: err instanceof Error ? err.message : 'Registry feed health probe failed.',
+      };
+    }
   }
 
   async discover(
@@ -267,18 +310,31 @@ export class RegistryFeedSourceAdapter implements DiscoverySourceAdapter {
     const req = this.validateQuery(rawRequest);
     const feedUrl = req.endpointUrl!;
     const now = opts.now ?? Date.now();
-    const fetchFn = opts.fetchImpl ?? fetch;
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15_000);
+    if (opts.allowedHosts && opts.allowedHosts.length > 0) {
+      const host = new URL(feedUrl).hostname.toLowerCase();
+      const allowed = opts.allowedHosts.some((h) => {
+        const clean = h.trim().toLowerCase();
+        return clean && (host === clean || host.endsWith(`.${clean}`));
+      });
+      if (!allowed) {
+        throw new DiscoveryJobError(
+          `Registry feed host "${host}" is not in the permitted host allowlist for this source.`,
+          { kind: 'permanent', code: 'REGISTRY_HOST_NOT_PERMITTED' },
+        );
+      }
+    }
+
     try {
-      const res = await fetchFn(feedUrl, {
-        method: 'GET',
+      const res = await safeExternalFetch(feedUrl, {
+        fetchImpl: opts.fetchImpl,
         headers: {
           'User-Agent': (env.OSM_USER_AGENT || 'NaijaPagesDiscovery/1.0 (+https://naijapages.ng)').trim(),
           Accept: 'application/json',
         },
-        signal: controller.signal,
+        timeoutMs: 15_000,
+        maxBytes: 2 * 1024 * 1024, // 2 MiB cap
+        maxRedirects: 3,
       });
 
       if (!res.ok) {
@@ -288,7 +344,33 @@ export class RegistryFeedSourceAdapter implements DiscoverySourceAdapter {
         });
       }
 
-      const payload = (await res.json()) as { items?: RegistryFeedRecord[]; records?: RegistryFeedRecord[] } | RegistryFeedRecord[];
+      if (res.truncated) {
+        throw new DiscoveryJobError('Registry feed payload exceeded the 2 MiB safety size limit.', {
+          kind: 'permanent',
+          code: 'REGISTRY_PAYLOAD_TOO_LARGE',
+        });
+      }
+
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct && !ct.includes('json') && !ct.includes('text/plain') && !ct.includes('octet-stream')) {
+        throw new DiscoveryJobError(`Registry feed returned unexpected content-type "${ct}".`, {
+          kind: 'permanent',
+          code: 'REGISTRY_UNEXPECTED_CONTENT_TYPE',
+        });
+      }
+
+      let payload: { items?: RegistryFeedRecord[]; records?: RegistryFeedRecord[] } | RegistryFeedRecord[];
+      try {
+        payload = JSON.parse(res.bodyText) as
+          | { items?: RegistryFeedRecord[]; records?: RegistryFeedRecord[] }
+          | RegistryFeedRecord[];
+      } catch {
+        throw new DiscoveryJobError('Registry feed returned malformed JSON.', {
+          kind: 'permanent',
+          code: 'REGISTRY_MALFORMED_JSON',
+        });
+      }
+
       const rows = Array.isArray(payload)
         ? payload
         : Array.isArray(payload.items)
@@ -314,7 +396,7 @@ export class RegistryFeedSourceAdapter implements DiscoverySourceAdapter {
           truncated = true;
           break;
         }
-        const norm = normalizeRegistryFeedRecord(row, feedUrl);
+        const norm = normalizeRegistryFeedRecord(row, res.finalUrl);
         if (!norm.ok) {
           rejectedCount += 1;
           rejectionReasons[norm.reason] = (rejectionReasons[norm.reason] ?? 0) + 1;
@@ -325,7 +407,7 @@ export class RegistryFeedSourceAdapter implements DiscoverySourceAdapter {
 
       return {
         sourceId: this.id,
-        endpoint: feedUrl,
+        endpoint: res.finalUrl,
         retrievedAt: now,
         sourceDataTimestamp: now,
         totalRawElements: rows.length,
@@ -345,8 +427,6 @@ export class RegistryFeedSourceAdapter implements DiscoverySourceAdapter {
           cause: err,
         },
       );
-    } finally {
-      clearTimeout(timer);
     }
   }
 }

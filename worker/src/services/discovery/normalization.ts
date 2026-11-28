@@ -173,16 +173,29 @@ export function validateSafeExternalFetchUrl(rawUrl: string): string {
     });
   }
 
+  if (parsed.username || parsed.password) {
+    throw new DiscoveryJobError('External URLs with embedded credentials are prohibited.', {
+      kind: 'permanent',
+      code: 'UNSAFE_URL_CREDENTIALS',
+    });
+  }
+
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
+    !host ||
     host === 'localhost' ||
     host.endsWith('.localhost') ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
+    host === '::' ||
     host === '::1' ||
+    host === '0:0:0:0:0:0:0:1' ||
+    host.startsWith('::ffff:') ||
     host.startsWith('fe80:') ||
     host.startsWith('fc') ||
-    host.startsWith('fd')
+    host.startsWith('fd') ||
+    /^0x[0-9a-f]+$/i.test(host) ||
+    /^\d+$/.test(host)
   ) {
     throw new DiscoveryJobError('Outbound requests to local or internal hosts are prohibited.', {
       kind: 'permanent',
@@ -190,7 +203,7 @@ export function validateSafeExternalFetchUrl(rawUrl: string): string {
     });
   }
 
-  // Block IPv4 loopback, private, and link-local metadata ranges (169.254.169.254, 10/8, 172.16/12, 192.168/16, 127/8, 0/8)
+  // Block IPv4 loopback, private, CGNAT, multicast/reserved, and link-local metadata ranges
   const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (ipv4Match) {
     const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
@@ -198,9 +211,11 @@ export function validateSafeExternalFetchUrl(rawUrl: string): string {
       a === 0 ||
       a === 10 ||
       a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
       (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168)
+      (a === 192 && b === 168) ||
+      a >= 224
     ) {
       throw new DiscoveryJobError('Outbound requests to private or link-local IP addresses are prohibited.', {
         kind: 'permanent',
@@ -210,6 +225,119 @@ export function validateSafeExternalFetchUrl(rawUrl: string): string {
   }
 
   return parsed.toString();
+}
+
+export interface SafeExternalFetchResult {
+  finalUrl: string;
+  status: number;
+  ok: boolean;
+  headers: Headers;
+  bodyText: string;
+  truncated: boolean;
+}
+
+/**
+ * Executes an outbound HTTP GET with strict SSRF protection across redirects,
+ * timeout enforcement, and bounded response body reading to prevent Worker OOM.
+ */
+export async function safeExternalFetch(
+  initialUrl: string,
+  options: {
+    fetchImpl?: typeof fetch;
+    headers?: Record<string, string>;
+    timeoutMs?: number;
+    maxBytes?: number;
+    maxRedirects?: number;
+  } = {},
+): Promise<SafeExternalFetchResult> {
+  const fetchFn = options.fetchImpl ?? fetch;
+  const timeoutMs = Math.max(1_000, Math.min(30_000, options.timeoutMs ?? 12_000));
+  const maxBytes = Math.max(64, Math.min(5 * 1024 * 1024, options.maxBytes ?? 512 * 1024));
+  const maxRedirects = Math.max(0, Math.min(5, options.maxRedirects ?? 3));
+
+  let currentUrl = validateSafeExternalFetchUrl(initialUrl);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      const res = await fetchFn(currentUrl, {
+        method: 'GET',
+        headers: options.headers,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        if (!location) {
+          throw new DiscoveryJobError(`Redirect response (HTTP ${res.status}) missing Location header.`, {
+            kind: 'permanent',
+            code: 'INVALID_REDIRECT',
+          });
+        }
+        if (hop === maxRedirects) {
+          throw new DiscoveryJobError('Too many HTTP redirects while fetching external source.', {
+            kind: 'permanent',
+            code: 'TOO_MANY_REDIRECTS',
+          });
+        }
+        const resolved = new URL(location, currentUrl).toString();
+        currentUrl = validateSafeExternalFetchUrl(resolved);
+        continue;
+      }
+
+      // Stream response body up to maxBytes to prevent unbounded memory consumption.
+      let bodyText = '';
+      let truncated = false;
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let received = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          const remaining = maxBytes - received;
+          if (value.byteLength > remaining) {
+            bodyText += decoder.decode(value.subarray(0, remaining), { stream: false });
+            truncated = true;
+            await reader.cancel().catch(() => {});
+            break;
+          }
+          bodyText += decoder.decode(value, { stream: true });
+          received += value.byteLength;
+        }
+        if (!truncated) {
+          bodyText += decoder.decode();
+        }
+      } else {
+        const raw = await res.text();
+        if (raw.length > maxBytes) {
+          bodyText = raw.slice(0, maxBytes);
+          truncated = true;
+        } else {
+          bodyText = raw;
+        }
+      }
+
+      return {
+        finalUrl: currentUrl,
+        status: res.status,
+        ok: res.ok,
+        headers: res.headers,
+        bodyText,
+        truncated,
+      };
+    }
+
+    throw new DiscoveryJobError('Too many HTTP redirects while fetching external source.', {
+      kind: 'permanent',
+      code: 'TOO_MANY_REDIRECTS',
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

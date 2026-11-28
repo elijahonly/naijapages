@@ -50,6 +50,7 @@ import {
   listAdminDiscoveryJobs,
   listAdminMonitoringRecords,
   listAdminReviewQueue,
+  recoverAdminDiscoveryJobs,
   retryAdminDiscoveryJob,
   runManualAdminDiscoveryJob,
   saveAdminDiscoverySettings,
@@ -613,6 +614,25 @@ adminRoutes.post('/discovery/jobs/:id/retry', async (c) => {
   }
 });
 
+adminRoutes.post('/discovery/jobs/recover', async (c) => {
+  try {
+    const body = await readJsonBody(c).catch(() => ({} as Record<string, unknown>));
+    const res = await recoverAdminDiscoveryJobs(
+      c.env.DB,
+      c.env.DISCOVERY_QUEUE,
+      c.get('authUser')!,
+      {
+        limit: body.limit !== undefined ? Number(body.limit) : undefined,
+        staleTimeoutMs:
+          body.staleTimeoutMs !== undefined ? Number(body.staleTimeoutMs) : undefined,
+      },
+    );
+    return jsonOk(c, res);
+  } catch (err) {
+    return handleRouteError(c, err);
+  }
+});
+
 adminRoutes.get('/discovery/monitoring', async (c) => {
   try {
     const items = await listAdminMonitoringRecords(
@@ -670,7 +690,11 @@ adminRoutes.put('/discovery/settings', async (c) => {
       monitoringPaused:
         typeof body.monitoringPaused === 'boolean' ? body.monitoringPaused : undefined,
       dailyJobLimit: body.dailyJobLimit !== undefined ? Number(body.dailyJobLimit) : undefined,
+      dailyMonitoringLimit:
+        body.dailyMonitoringLimit !== undefined ? Number(body.dailyMonitoringLimit) : undefined,
       maxBatchSize: body.maxBatchSize !== undefined ? Number(body.maxBatchSize) : undefined,
+      autoPublishEnabled:
+        typeof body.autoPublishEnabled === 'boolean' ? body.autoPublishEnabled : undefined,
       autoPublishMinConfidence:
         body.autoPublishMinConfidence !== undefined
           ? Number(body.autoPublishMinConfidence)

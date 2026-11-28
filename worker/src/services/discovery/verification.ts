@@ -33,6 +33,8 @@ export type LifecycleStatus =
 export interface VerificationEvidenceSignal {
   sourceId: string;
   sourceType: string;
+  /** Optional dataset family identifier so multiple connectors reading the same dataset count as 1 independent source. */
+  datasetFamily?: string | null;
   sourceReliability?: number; // 0..1
   evidenceType: string;
   fieldName: string;
@@ -47,12 +49,15 @@ export interface VerificationEvidenceSignal {
 }
 
 export interface ConfidencePolicyConfig {
+  /** When false, automated publishing is completely disabled regardless of score/sources. */
+  autoPublishEnabled?: boolean;
   autoPublishMinConfidence: number;
   autoPublishMinSources: number;
   reviewMinConfidence: number;
 }
 
 export const DEFAULT_CONFIDENCE_POLICY: ConfidencePolicyConfig = {
+  autoPublishEnabled: true,
   autoPublishMinConfidence: 0.85,
   autoPublishMinSources: 2,
   reviewMinConfidence: 0.35,
@@ -119,8 +124,9 @@ export function evaluateCandidateAuthenticity(
 
   for (const sig of signals) {
     const rel = getSourceReliabilityWeight(sig.sourceType, sig.sourceReliability);
-    if (!distinctSources.has(sig.sourceId) || (distinctSources.get(sig.sourceId) ?? 0) < rel) {
-      distinctSources.set(sig.sourceId, rel);
+    const independenceKey = (sig.datasetFamily?.trim().toLowerCase() || sig.sourceId).trim();
+    if (!distinctSources.has(independenceKey) || (distinctSources.get(independenceKey) ?? 0) < rel) {
+      distinctSources.set(independenceKey, rel);
     }
     if (sig.isOfficialWebsiteConfirmed || sig.evidenceType === 'website_check') {
       if (!sig.isContradictory && !sig.isClosureSignal) officialWebsiteConfirmed = true;
@@ -244,9 +250,23 @@ export function evaluatePublishingDecision(
     hasState: boolean;
     hasCategory: boolean;
     hasLocationOrContact: boolean;
+    hasPendingDuplicateInvestigation?: boolean;
+    hasValidSourcePermission?: boolean;
   },
   policy: ConfidencePolicyConfig = DEFAULT_CONFIDENCE_POLICY,
 ): PublishingDecision {
+  if (candidateFields.hasValidSourcePermission === false) {
+    return {
+      allowAutoPublish: false,
+      lifecycleStatus: 'pending_admin_review',
+      reviewStatus: 'needs_review',
+      requiresHumanReview: true,
+      reviewReason: 'low_confidence',
+      suggestedAction: 'request_verification',
+      explanation: 'Source permission is not approved; blocked from automatic publication.',
+    };
+  }
+
   if (!candidateFields.hasName || !candidateFields.hasCategory || !candidateFields.hasState) {
     return {
       allowAutoPublish: false,
@@ -283,6 +303,32 @@ export function evaluatePublishingDecision(
     };
   }
 
+  if (candidateFields.hasPendingDuplicateInvestigation) {
+    return {
+      allowAutoPublish: false,
+      lifecycleStatus: 'pending_admin_review',
+      reviewStatus: 'needs_review',
+      requiresHumanReview: true,
+      reviewReason: 'first_publication',
+      suggestedAction: 'request_verification',
+      explanation: 'Pending duplicate/identity investigation requires administrator review before publication.',
+    };
+  }
+
+  if (policy.autoPublishEnabled === false) {
+    const lowConf = evalResult.confidenceScore < policy.reviewMinConfidence;
+    return {
+      allowAutoPublish: false,
+      lifecycleStatus: lowConf ? 'pending_verification' : 'pending_admin_review',
+      reviewStatus: 'needs_review',
+      requiresHumanReview: true,
+      reviewReason: lowConf ? 'low_confidence' : 'first_publication',
+      suggestedAction: lowConf ? 'request_verification' : 'approve_publish',
+      explanation:
+        'Automatic publication is disabled by policy (human-in-the-loop required); queued for administrator review.',
+    };
+  }
+
   if (
     candidateFields.hasLocationOrContact &&
     evalResult.confidenceScore >= policy.autoPublishMinConfidence &&
@@ -295,7 +341,7 @@ export function evaluatePublishingDecision(
       requiresHumanReview: false,
       reviewReason: null,
       suggestedAction: 'approve_publish',
-      explanation: `Meets automated publication policy (confidence ${evalResult.confidenceScore} >= ${policy.autoPublishMinConfidence}, sources ${evalResult.corroboratingSourceCount} >= ${policy.autoPublishMinSources}).`,
+      explanation: `Meets automated publication policy (confidence ${evalResult.confidenceScore} >= ${policy.autoPublishMinConfidence}, independent sources ${evalResult.corroboratingSourceCount} >= ${policy.autoPublishMinSources}).`,
     };
   }
 

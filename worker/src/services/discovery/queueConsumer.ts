@@ -22,10 +22,17 @@ import {
   claimDiscoveryJob,
   completeDiscoveryJob,
   failDiscoveryJob,
+  getDiscoveryJob,
+  markJobPausedDeferred,
   type DiscoveryJobCounters,
   type DiscoveryJobRecord,
 } from './jobService';
 import { validateDiscoveryQueueMessage } from './messages';
+import { executeMonitoringCheck } from './monitoring';
+import {
+  acquireSourceRateLimitSlot,
+  releaseSourceRateLimitSlot,
+} from './rateLimiter';
 import { getDiscoverySourceAdapter } from './sources/registry';
 import type { BoundingBox } from './sources/types';
 
@@ -47,6 +54,8 @@ export interface DiscoveryJobHandlerContext {
     id: string;
     name: string;
     sourceType: string;
+    baseUrl?: string | null;
+    rateLimitPerMinute?: number;
     permissionStatus: string;
     enabled: boolean;
   };
@@ -61,6 +70,7 @@ export type DiscoveryMessageOutcome =
   | 'completed'
   | 'partially_completed'
   | 'skipped_disabled'
+  | 'paused_deferred'
   | 'skipped_completed'
   | 'skipped_cancelled'
   | 'skipped_duplicate'
@@ -128,16 +138,76 @@ function extractBoundingBox(
   return { south, west, north, east };
 }
 
+function deriveAllowedHosts(baseUrl?: string | null): string[] | undefined {
+  if (!baseUrl) return undefined;
+  try {
+    const parsed = new URL(baseUrl);
+    return parsed.hostname ? [parsed.hostname.toLowerCase()] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Default discovery job handler.
- * Dispatches to a registered `DiscoverySourceAdapter` (e.g., `openstreetmap_overpass`)
- * when one exists for `job.sourceId`, persisting traceable candidates and append-only
- * evidence into D1 without ever auto-publishing to `businesses`.
- *
- * When no adapter is registered for `job.sourceId`, completes cleanly in bounded no-op
- * orchestration mode (preserving Phase 2 compatibility).
+ * Default discovery & monitoring job handler.
+ * - For `reverification` jobs linked to a `monitoringRecordId`, executes the real
+ *   scheduled business monitoring check (SSRF-safe website probe, progressive state
+ *   machine, append-only evidence, change history, review escalation).
+ * - For source discovery jobs, enforces distributed D1 rate limits and circuit breakers,
+ *   dispatches to the registered `DiscoverySourceAdapter`, and persists candidates,
+ *   evidence, cross-source identity links, verification scores, and review tasks atomically.
+ * - When no adapter is registered for `job.sourceId`, completes cleanly in bounded
+ *   orchestration mode (preserving Phase 2 compatibility).
  */
 export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) => {
+  const searchParams = parseJobJsonObject(job.searchParametersJson, 'search_parameters_json');
+  const monitoringRecordId =
+    job.monitoringRecordId ||
+    (typeof searchParams.monitoringRecordId === 'string' && searchParams.monitoringRecordId.trim()
+      ? searchParams.monitoringRecordId.trim()
+      : null);
+
+  // 1. Scheduled Continuous Monitoring execution path
+  if (job.jobType === 'reverification' && monitoringRecordId) {
+    if (ctx.config.dryRun && searchParams.executeSourceInDryRun !== true) {
+      return {
+        counters: {
+          discoveredCount: 0,
+          processedCount: 1,
+          acceptedCount: 0,
+          rejectedCount: 0,
+          duplicateCount: 0,
+          errorCount: 0,
+        },
+        note: `Dry-run validated monitoring check for record "${monitoringRecordId}" (no external website probes executed).`,
+      };
+    }
+
+    const botSettings = await getDiscoveryBotSettings(ctx.env.DB);
+    const monResult = await executeMonitoringCheck(ctx.env.DB, monitoringRecordId, {
+      fetchImpl: ctx.fetchImpl,
+      userAgent: ctx.env.OSM_USER_AGENT,
+      closureConfirmThreshold: botSettings.closureConfirmThreshold,
+      now: ctx.now,
+    });
+
+    return {
+      counters: {
+        discoveredCount: 1,
+        processedCount: 1,
+        acceptedCount: monResult.signalKind === 'check_passed' ? 1 : 0,
+        rejectedCount: 0,
+        duplicateCount: 0,
+        errorCount: 0,
+      },
+      note:
+        `Monitoring check "${monitoringRecordId}" completed ` +
+        `(signal=${monResult.signalKind}, nextHealth=${monResult.transition.nextHealthStatus}, ` +
+        `reviewTask=${monResult.transition.shouldCreateReviewTask}).`,
+    };
+  }
+
+  // 2. Discovery Source Adapter execution path
   const adapter = getDiscoverySourceAdapter(job.sourceId);
 
   if (!adapter) {
@@ -145,6 +215,7 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
       return {
         counters: {
           discoveredCount: 0,
+          processedCount: 0,
           acceptedCount: 0,
           rejectedCount: 0,
           duplicateCount: 0,
@@ -157,6 +228,7 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
     return {
       counters: {
         discoveredCount: 0,
+        processedCount: 0,
         acceptedCount: 0,
         rejectedCount: 0,
         duplicateCount: 0,
@@ -167,7 +239,6 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
   }
 
   const geoFilter = parseJobJsonObject(job.geographicFilterJson, 'geographic_filter_json');
-  const searchParams = parseJobJsonObject(job.searchParametersJson, 'search_parameters_json');
   const bbox = extractBoundingBox(geoFilter, searchParams);
   const rawMaxResults =
     searchParams.maxResults !== undefined ? Number(searchParams.maxResults) : 50;
@@ -191,6 +262,7 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
     return {
       counters: {
         discoveredCount: 0,
+        processedCount: 0,
         acceptedCount: 0,
         rejectedCount: 0,
         duplicateCount: 0,
@@ -216,11 +288,34 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
     );
   }
 
+  // Enforce global D1-backed per-source rate limit & concurrency cap across Worker isolates.
+  const rateSlot = await acquireSourceRateLimitSlot(ctx.env.DB, {
+    sourceId: job.sourceId,
+    rateLimitPerMinute: ctx.source.rateLimitPerMinute ?? 30,
+    maxConcurrent: 2,
+    now: ctx.now,
+  });
+  if (!rateSlot.allowed) {
+    throw new DiscoveryJobError(
+      `Global rate/concurrency limit reached for source "${job.sourceId}" (${rateSlot.requestsInWindow}/${rateSlot.limitPerMinute} req/min); retrying shortly.`,
+      {
+        kind: 'rate_limited',
+        code: 'SOURCE_GLOBAL_RATE_LIMITED',
+        retryAfterSeconds: rateSlot.retryAfterSeconds,
+      },
+    );
+  }
+
   try {
+    const enforceHostAllowlist =
+      job.sourceId === 'open_registry_feed' && searchParams.enforceBaseUrlHost === true;
+    const allowedHosts = enforceHostAllowlist ? deriveAllowedHosts(ctx.source.baseUrl) : undefined;
+
     const batchResult = await adapter.discover(validatedQuery, ctx.env, {
       fetchImpl: ctx.fetchImpl,
       now: ctx.now,
       skipCache: ctx.skipCache,
+      allowedHosts,
     });
 
     const ingestSummary = await ingestDiscoveredCandidates(ctx.env.DB, {
@@ -239,6 +334,7 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
         lga: job.lga ?? 'All',
         category: job.category ?? 'All',
         discoveredDelta: ingestSummary.acceptedCount,
+        publishedDelta: ingestSummary.autoPublishedCount,
         now: batchResult.retrievedAt,
       }).catch(() => {});
     }
@@ -246,8 +342,9 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
     return {
       counters: {
         discoveredCount: batchResult.totalRawElements,
+        processedCount: batchResult.candidates.length,
         acceptedCount: ingestSummary.acceptedCount,
-        rejectedCount: batchResult.rejectedCount,
+        rejectedCount: batchResult.rejectedCount + ingestSummary.rejectedCount,
         duplicateCount: ingestSummary.duplicateCount,
         errorCount: 0,
       },
@@ -255,12 +352,15 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
       note:
         `Source "${adapter.id}" processed ${batchResult.totalRawElements} elements ` +
         `(accepted=${ingestSummary.acceptedCount}, duplicates=${ingestSummary.duplicateCount}, ` +
-        `updated=${ingestSummary.updatedCount}, rejected=${batchResult.rejectedCount}, ` +
-        `evidence=${ingestSummary.evidenceInsertedCount}, cached=${batchResult.cached}).`,
+        `updated=${ingestSummary.updatedCount}, rejected=${batchResult.rejectedCount + ingestSummary.rejectedCount}, ` +
+        `evidence=${ingestSummary.evidenceInsertedCount}, autoPublished=${ingestSummary.autoPublishedCount}, ` +
+        `cached=${batchResult.cached}).`,
     };
   } catch (err) {
     await recordSourceCircuitFailure(ctx.env.DB, job.sourceId, err, ctx.now).catch(() => {});
     throw err;
+  } finally {
+    await releaseSourceRateLimitSlot(ctx.env.DB, job.sourceId, ctx.now).catch(() => {});
   }
 };
 
@@ -306,26 +406,42 @@ async function processSingleMessage(
     };
   }
 
-  // 2. Respect global discovery kill-switch and admin D1 pause controls.
+  // 2. Respect global kill-switch and independent discovery/monitoring D1 pause controls.
+  //    CRITICAL RELIABILITY FIX: Instead of calling message.retry() (which burns Cloudflare's
+  //    finite max_retries into the DLQ while paused), durably mark the D1 job `paused_deferred`
+  //    and ack() the message. Once unpaused, the scheduler/recovery automatically re-dispatches it.
   const botSettings = await getDiscoveryBotSettings(env.DB);
-  if (!config.enabled || botSettings.globalPaused || botSettings.discoveryPaused) {
-    const delaySeconds = computeRetryDelaySeconds(message.attempts, {
-      baseSeconds: 300,
-      maxSeconds: 900,
-    });
-    message.retry({ delaySeconds });
-    logStructured('message.paused', {
+  const existingPrecheck = await getDiscoveryJob(env.DB, parsed.jobId);
+  const isMonitoringJob =
+    parsed.jobType === 'reverification' && Boolean(existingPrecheck?.monitoringRecordId);
+
+  const isPaused =
+    !config.enabled ||
+    botSettings.globalPaused ||
+    (isMonitoringJob ? botSettings.monitoringPaused : botSettings.discoveryPaused);
+
+  if (isPaused) {
+    const pauseReason = !config.enabled
+      ? 'DISCOVERY_ENABLED is false'
+      : botSettings.globalPaused
+        ? 'Discovery bot is globally paused'
+        : isMonitoringJob
+          ? 'Monitoring pipeline is paused'
+          : 'Discovery pipeline is paused';
+
+    await markJobPausedDeferred(env.DB, parsed.jobId, pauseReason, now);
+    message.ack();
+    logStructured('message.paused_deferred', {
       messageId: message.id,
       jobId: parsed.jobId,
       correlationId: parsed.correlationId,
-      retryDelaySeconds: delaySeconds,
+      reason: pauseReason,
     });
     return {
       messageId: message.id,
       jobId: parsed.jobId,
       correlationId: parsed.correlationId,
-      outcome: 'skipped_disabled',
-      retryDelaySeconds: delaySeconds,
+      outcome: !config.enabled ? 'skipped_disabled' : 'paused_deferred',
     };
   }
 
@@ -437,13 +553,15 @@ async function processSingleMessage(
     }
 
     const sourceRow = await env.DB.prepare(
-      'SELECT id, name, source_type, permission_status, enabled FROM discovery_sources WHERE id = ?',
+      'SELECT id, name, source_type, base_url, rate_limit_per_minute, permission_status, enabled FROM discovery_sources WHERE id = ?',
     )
       .bind(job.sourceId)
       .first<{
         id: string;
         name: string;
         source_type: string;
+        base_url: string;
+        rate_limit_per_minute: number;
         permission_status: string;
         enabled: number;
       }>();
@@ -455,7 +573,13 @@ async function processSingleMessage(
       });
     }
 
+    // Monitoring jobs for already-published listings may run even if an upstream discovery feed is toggled off;
+    // regular discovery jobs MUST verify source is approved & enabled.
+    const isMonitoringExecution =
+      job.jobType === 'reverification' && Boolean(job.monitoringRecordId);
+
     if (
+      !isMonitoringExecution &&
       !isDiscoverySourceUsable({
         permissionStatus: sourceRow.permission_status,
         enabled: sourceRow.enabled,
@@ -483,6 +607,8 @@ async function processSingleMessage(
         id: sourceRow.id,
         name: sourceRow.name,
         sourceType: sourceRow.source_type,
+        baseUrl: sourceRow.base_url,
+        rateLimitPerMinute: Number(sourceRow.rate_limit_per_minute) || 30,
         permissionStatus: sourceRow.permission_status,
         enabled: Boolean(sourceRow.enabled),
       },
@@ -509,6 +635,7 @@ async function processSingleMessage(
       recoveredFromStale: claim.recoveredFromStale,
       outcome,
       discoveredCount: completed.discoveredCount,
+      processedCount: completed.processedCount,
       acceptedCount: completed.acceptedCount,
       duplicateCount: completed.duplicateCount,
       errorCount: completed.errorCount,

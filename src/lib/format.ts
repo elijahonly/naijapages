@@ -22,3 +22,34 @@ export function ratingSummary(business: Pick<Business, 'rating' | 'reviewsCount'
   const sum = (baseCount ? business.rating * baseCount : 0) + live.reduce((acc, r) => acc + r.rating, 0);
   return { label: (sum / total).toFixed(1), count: total, hasRating: true };
 }
+
+/**
+ * Formats a Nigerian state or FCT name cleanly without producing "FCT State" or "Nigeria State".
+ */
+export function formatStateLabel(state?: string | null): string {
+  const cleaned = (state ?? '').trim();
+  if (!cleaned) return 'Nigeria';
+  const lower = cleaned.toLowerCase();
+  if (lower === 'fct' || lower === 'f.c.t' || lower === 'fct abuja' || lower === 'abuja' || lower === 'abuja fct') {
+    return 'Abuja (FCT)';
+  }
+  if (lower === 'nigeria') return 'Nigeria';
+  if (/\bstate$/i.test(cleaned)) return cleaned;
+  return `${cleaned} State`;
+}
+
+/**
+ * Joins optional address, LGA, and state cleanly without leading commas or redundant separators.
+ */
+export function formatBusinessLocationLine(
+  address?: string | null,
+  lga?: string | null,
+  state?: string | null,
+): string {
+  const parts = [
+    (address ?? '').trim(),
+    (lga ?? '').trim(),
+    formatStateLabel(state),
+  ].filter(Boolean);
+  return parts.join(', ');
+}

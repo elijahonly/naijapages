@@ -1,5 +1,5 @@
 import React from 'react';
-import { ratingSummary } from '../lib/format';
+import { formatStateLabel, ratingSummary } from '../lib/format';
 import { 
   CheckCircle, 
   Star, 
@@ -41,9 +41,11 @@ export const BusinessCard: React.FC<BusinessCardProps> = ({
   onShare,
   onOpenQr,
 }) => {
-  const whatsappUrl = business.whatsapp 
-    ? formatWhatsAppUrl(business.whatsapp, business.name) 
-    : (business.phone ? formatWhatsAppUrl(business.phone, business.name) : null);
+  const whatsappUrl = business.whatsapp
+    ? formatWhatsAppUrl(business.whatsapp, business.name)
+    : business.originType !== 'bot_discovered' && business.phone
+      ? formatWhatsAppUrl(business.phone, business.name)
+      : null;
 
   return (
     <article 
@@ -114,7 +116,7 @@ export const BusinessCard: React.FC<BusinessCardProps> = ({
               <span>•</span>
               <span className="flex items-center gap-1 text-slate-700 dark:text-slate-300">
                 <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span>{business.lga ? `${business.lga}, ` : ''}{business.state} State</span>
+                <span>{business.lga ? `${business.lga}, ` : ''}{formatStateLabel(business.state)}</span>
               </span>
             </div>
           </div>
@@ -149,9 +151,11 @@ export const BusinessCard: React.FC<BusinessCardProps> = ({
       </div>
 
       {/* Address line */}
-      <p className="text-xs text-slate-600 dark:text-slate-400 mt-2.5 line-clamp-1">
-        {business.address}
-      </p>
+      {business.address?.trim() && (
+        <p className="text-xs text-slate-600 dark:text-slate-400 mt-2.5 line-clamp-1">
+          {business.address}
+        </p>
+      )}
 
       {/* Description if present */}
       {business.description && (

@@ -35,6 +35,14 @@ const MIGRATION_SQLS = [
   fs.readFileSync(path.resolve(process.cwd(), 'worker/migrations/0002_phase4_relational_data.sql'), 'utf8'),
   fs.readFileSync(path.resolve(process.cwd(), 'worker/migrations/0003_phase5_r2_media.sql'), 'utf8'),
   fs.readFileSync(path.resolve(process.cwd(), 'worker/migrations/0004_business_discovery.sql'), 'utf8'),
+  fs.readFileSync(
+    path.resolve(process.cwd(), 'worker/migrations/0005_discovery_intelligence_monitoring.sql'),
+    'utf8',
+  ),
+  fs.readFileSync(
+    path.resolve(process.cwd(), 'worker/migrations/0006_discovery_production_hardening.sql'),
+    'utf8',
+  ),
 ];
 
 async function setupDiscoveryDb() {

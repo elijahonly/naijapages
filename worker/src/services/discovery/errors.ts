@@ -148,10 +148,11 @@ export function computeRetryDelaySeconds(
   const base = Math.max(5, Math.trunc(opts.baseSeconds ?? 30));
   const max = Math.max(base, Math.trunc(opts.maxSeconds ?? 600));
   const safeAttempt = Math.max(1, Math.trunc(attempt));
-  let delay = Math.min(max, base * 2 ** (safeAttempt - 1));
-  if (typeof opts.retryAfterSeconds === 'number' && Number.isFinite(opts.retryAfterSeconds)) {
-    delay = Math.min(max, Math.max(delay, Math.trunc(opts.retryAfterSeconds)));
-  }
+  const retryAfterFloor =
+    typeof opts.retryAfterSeconds === 'number' && Number.isFinite(opts.retryAfterSeconds)
+      ? Math.min(max, Math.max(base, Math.trunc(opts.retryAfterSeconds)))
+      : base;
+  let delay = Math.min(max, Math.max(retryAfterFloor, base * 2 ** (safeAttempt - 1)));
 
   const jitterRatio =
     typeof opts.jitterRatio === 'number' && Number.isFinite(opts.jitterRatio)
@@ -161,7 +162,7 @@ export function computeRetryDelaySeconds(
     const rand = (opts.randomFn ?? Math.random)();
     const spread = delay * jitterRatio;
     const jittered = Math.round(delay + (rand * 2 - 1) * spread);
-    return Math.min(max, Math.max(base, jittered));
+    return Math.min(max, Math.max(retryAfterFloor, jittered));
   }
 
   return delay;

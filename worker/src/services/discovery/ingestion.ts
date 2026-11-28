@@ -1,27 +1,56 @@
 /**
- * Traceable persistence of normalized discovery candidates and append-only evidence
- * into Cloudflare D1 (`discovered_businesses` and `business_evidence`).
+ * Traceable, atomic persistence of normalized discovery candidates, append-only evidence,
+ * cross-source identity linking, evidence-based verification scoring, and controlled
+ * publishing/review routing in Cloudflare D1.
  *
  * Strict guarantees:
  * - Never writes to the member-submitted `businesses` table.
- * - Never auto-approves or awards a verified badge (`verification_status = 'unverified'`,
- *   `review_status = 'needs_review'`).
- * - Prevents duplicates via `(source_id, source_record_id)`.
- * - Updates `last_seen_at` on repeat imports without creating another candidate row.
- * - Preserves all previously collected evidence and appends new diff evidence when tags/fields change.
+ * - Never awards an `owner_verified` badge from bot discovery.
+ * - Auto-publishing is DISABLED by default (`discovery_bot_settings.auto_publish_enabled = 0`)
+ *   and requires explicit opt-in PLUS independent multi-source corroboration, confidence
+ *   threshold, required fields, zero conflicts, zero closure signals, and zero pending
+ *   duplicate investigations.
+ * - Persists new candidate + initial evidence atomically in a single `db.batch()`.
+ * - Prevents duplicates via `(source_id, source_record_id)` while preserving independent
+ *   cross-source provenance in `business_identity_links`.
+ * - Preserves all historical evidence and self-heals missing initial evidence on re-import.
  */
+import { isWithinNigeriaBounds } from '../../lib/discoveryValidation';
+import {
+  getDiscoveryBotSettings,
+  recordBusinessChangeHistory,
+  type DiscoveryBotSettings,
+} from './botSettingsService';
+import {
+  evaluateBusinessMatch,
+  type BusinessConflictDetail,
+  type DeduplicationEntity,
+} from './deduplication';
 import { sanitizeDiscoveryErrorMessage } from './errors';
+import { ensureMonitoringRecord } from './monitoring';
+import { extractCanonicalDomain, normalizeNigerianPhone } from './normalization';
 import type {
   NormalizedDiscoveredCandidate,
   SourceAttribution,
 } from './sources/types';
+import {
+  evaluateCandidateAuthenticity,
+  evaluatePublishingDecision,
+  type VerificationEvidenceSignal,
+} from './verification';
 
 export interface IngestCandidatesSummary {
   discoveredCount: number;
   acceptedCount: number;
+  rejectedCount: number;
+  rejectionReasons: Record<string, number>;
   duplicateCount: number;
   updatedCount: number;
   evidenceInsertedCount: number;
+  identityLinksCreatedCount: number;
+  queuedForReviewCount: number;
+  possibleDuplicateCount: number;
+  autoPublishedCount: number;
 }
 
 interface ExistingCandidateRow {
@@ -42,6 +71,73 @@ interface ExistingCandidateRow {
   opening_hours: string | null;
   description: string | null;
   raw_source_data_json: string;
+  lifecycle_status?: string | null;
+  review_status?: string | null;
+}
+
+interface MatchComparisonRow {
+  id: string;
+  name: string;
+  category: string | null;
+  state: string | null;
+  lga: string | null;
+  address: string | null;
+  phone: string | null;
+  secondary_phone: string | null;
+  website: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  source_id?: string | null;
+  source_record_id?: string | null;
+  cac_number?: string | null;
+}
+
+interface QueuedDuplicateCandidate {
+  candidateId: string;
+  targetName: string;
+  targetKind: 'business' | 'discovered_business';
+  classification: string;
+  score: number;
+  matchedSignals: string[];
+  conflicts: BusinessConflictDetail[];
+  reason: string;
+}
+
+function isMissingSchemaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /no such (column|table)/i.test(msg);
+}
+
+function validateCandidateBeforePersistence(
+  candidate: NormalizedDiscoveredCandidate,
+): { ok: true } | { ok: false; reason: string } {
+  if (!candidate || typeof candidate !== 'object') {
+    return { ok: false, reason: 'malformed_candidate_object' };
+  }
+  if (!candidate.sourceRecordId || !candidate.sourceRecordId.trim()) {
+    return { ok: false, reason: 'missing_source_record_id' };
+  }
+  if (!candidate.name || !candidate.name.trim()) {
+    return { ok: false, reason: 'missing_name' };
+  }
+  if (!candidate.normalizedName || !candidate.normalizedName.trim()) {
+    return { ok: false, reason: 'missing_normalized_name' };
+  }
+  const hasLat = candidate.latitude !== null && candidate.latitude !== undefined;
+  const hasLon = candidate.longitude !== null && candidate.longitude !== undefined;
+  if (hasLat !== hasLon) {
+    return { ok: false, reason: 'half_specified_coordinates' };
+  }
+  if (hasLat && hasLon) {
+    if (
+      !Number.isFinite(candidate.latitude!) ||
+      !Number.isFinite(candidate.longitude!) ||
+      !isWithinNigeriaBounds(candidate.latitude!, candidate.longitude!)
+    ) {
+      return { ok: false, reason: 'coordinates_outside_nigeria' };
+    }
+  }
+  return { ok: true };
 }
 
 function normalizeTagMap(rawJson: string): Record<string, string> {
@@ -75,6 +171,669 @@ function diffTagMaps(
     }
   }
   return diff;
+}
+
+function buildInitialEvidenceStatements(
+  db: D1Database,
+  params: {
+    candidateId: string;
+    attribution: SourceAttribution;
+    licenceReference: string;
+    candidate: NormalizedDiscoveredCandidate;
+    effectiveSourceTs: number | null;
+    retrievedAt: number;
+  },
+): { stmts: D1PreparedStatement[]; evidenceIds: string[] } {
+  const { candidateId, attribution, licenceReference, candidate, effectiveSourceTs, retrievedAt } =
+    params;
+
+  const sourceEvidenceList =
+    candidate.evidence.length > 0
+      ? candidate.evidence
+      : [
+          {
+            evidenceType: 'source_record' as const,
+            fieldName: 'name',
+            evidenceValue: candidate.name,
+            sourceUrl: candidate.sourceUrl,
+            sourceRecordId: candidate.sourceRecordId,
+            sourceTimestamp: effectiveSourceTs,
+            confidence: Math.max(0.1, Math.min(1, Number(candidate.confidenceScore) || 0.5)),
+            notes: `Canonical initial source record from ${attribution.sourceName}.`,
+          },
+        ];
+
+  const evidenceIds: string[] = [];
+  const stmts = sourceEvidenceList.map((ev) => {
+    const evId = `bev_${crypto.randomUUID()}`;
+    evidenceIds.push(evId);
+    return db
+      .prepare(
+        `INSERT INTO business_evidence (
+          id, discovered_business_id, source_id, evidence_type, field_name,
+          evidence_value, source_url, source_record_id, source_timestamp,
+          collected_at, confidence, licence_reference, attribution_text,
+          notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        evId,
+        candidateId,
+        attribution.sourceId,
+        ev.evidenceType,
+        ev.fieldName ?? null,
+        ev.evidenceValue ?? null,
+        ev.sourceUrl ?? null,
+        ev.sourceRecordId ?? null,
+        ev.sourceTimestamp ?? effectiveSourceTs,
+        retrievedAt,
+        Math.max(0, Math.min(1, Number(ev.confidence) || 0)),
+        licenceReference ?? null,
+        attribution.attributionText ?? null,
+        ev.notes ?? null,
+        retrievedAt,
+      );
+  });
+
+  return { stmts, evidenceIds };
+}
+
+async function persistIdentityLinks(
+  db: D1Database,
+  params: {
+    candidateId: string;
+    matches: QueuedDuplicateCandidate[];
+    retrievedAt: number;
+  },
+): Promise<{ linksCreated: number; corroboratingPeerIds: string[] }> {
+  const { candidateId, matches, retrievedAt } = params;
+  if (matches.length === 0) {
+    return { linksCreated: 0, corroboratingPeerIds: [] };
+  }
+
+  let linksCreated = 0;
+  const corroboratingPeerIds: string[] = [];
+
+  try {
+    for (const match of matches) {
+      // Reuse existing canonical_group_id if the matched discovered record already belongs to one.
+      let canonicalGroupId = `grp_${match.candidateId}`;
+      if (match.targetKind === 'discovered_business') {
+        const existingGroup = await db
+          .prepare(
+            `SELECT canonical_group_id FROM business_identity_links
+             WHERE discovered_business_id = ? OR matched_discovered_business_id = ?
+             ORDER BY created_at ASC LIMIT 1`,
+          )
+          .bind(match.candidateId, match.candidateId)
+          .first<{ canonical_group_id: string }>();
+        if (existingGroup?.canonical_group_id) {
+          canonicalGroupId = existingGroup.canonical_group_id;
+        }
+      }
+
+      const linkDecision =
+        match.classification === 'likely_duplicate' &&
+        match.conflicts.length === 0 &&
+        match.targetKind === 'discovered_business'
+          ? 'corroborating_source'
+          : match.classification;
+
+      if (
+        match.targetKind === 'discovered_business' &&
+        (linkDecision === 'corroborating_source' ||
+          linkDecision === 'likely_duplicate' ||
+          linkDecision === 'exact_duplicate') &&
+        match.conflicts.length === 0
+      ) {
+        corroboratingPeerIds.push(match.candidateId);
+      }
+
+      const resolutionStatus =
+        linkDecision === 'distinct_branch'
+          ? 'confirmed_distinct_branch'
+          : linkDecision === 'corroborating_source'
+            ? 'confirmed_same_entity'
+            : 'open';
+
+      const res = await db
+        .prepare(
+          `INSERT OR IGNORE INTO business_identity_links (
+            id, canonical_group_id, discovered_business_id,
+            matched_discovered_business_id, matched_business_id,
+            decision, match_score, matched_signals_json, conflicts_json,
+            reason, resolution_status, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          `idl_${crypto.randomUUID()}`,
+          canonicalGroupId,
+          candidateId,
+          match.targetKind === 'discovered_business' ? match.candidateId : null,
+          match.targetKind === 'business' ? match.candidateId : null,
+          linkDecision,
+          Math.max(0, Math.min(1, match.score)),
+          JSON.stringify(match.matchedSignals),
+          JSON.stringify(match.conflicts),
+          match.reason,
+          resolutionStatus,
+          retrievedAt,
+          retrievedAt,
+        )
+        .run();
+
+      if (Number(res.meta?.changes ?? 0) === 1) {
+        linksCreated += 1;
+      }
+    }
+  } catch (err) {
+    if (isMissingSchemaError(err)) {
+      return { linksCreated: 0, corroboratingPeerIds };
+    }
+    throw err;
+  }
+
+  return { linksCreated, corroboratingPeerIds };
+}
+
+interface EvidenceSourceJoinRow {
+  source_id: string;
+  evidence_type: string;
+  field_name: string;
+  evidence_value: string | null;
+  source_type: string | null;
+  reliability_score: number | null;
+  dataset_family?: string | null;
+  permission_status: string | null;
+  enabled: number | null;
+}
+
+async function runVerificationAndPublishingGate(
+  db: D1Database,
+  params: {
+    candidateId: string;
+    sourceId: string;
+    candidate: NormalizedDiscoveredCandidate;
+    topMatches: QueuedDuplicateCandidate[];
+    corroboratingPeerIds: string[];
+    evidenceIds: string[];
+    botSettings: DiscoveryBotSettings;
+    retrievedAt: number;
+  },
+): Promise<{
+  queued: boolean;
+  hasPossibleDuplicate: boolean;
+  autoPublished: boolean;
+}> {
+  const {
+    candidateId,
+    sourceId,
+    candidate,
+    topMatches,
+    corroboratingPeerIds,
+    evidenceIds,
+    botSettings,
+    retrievedAt,
+  } = params;
+
+  try {
+    // 1. Gather all evidence across this candidate AND any corroborated same-entity peers
+    const peerIdSet = new Set<string>([candidateId, ...corroboratingPeerIds]);
+
+    // Also inspect persisted confirmed_same_entity / corroborating_source links in D1
+    try {
+      const peerRes = await db
+        .prepare(
+          `SELECT discovered_business_id, matched_discovered_business_id
+           FROM business_identity_links
+           WHERE (discovered_business_id = ? OR matched_discovered_business_id = ?)
+             AND (decision IN ('corroborating_source', 'likely_duplicate', 'exact_duplicate')
+                  OR resolution_status = 'confirmed_same_entity')`,
+        )
+        .bind(candidateId, candidateId)
+        .all<{
+          discovered_business_id: string;
+          matched_discovered_business_id: string | null;
+        }>();
+      for (const row of peerRes.results ?? []) {
+        if (row.discovered_business_id) peerIdSet.add(row.discovered_business_id);
+        if (row.matched_discovered_business_id) peerIdSet.add(row.matched_discovered_business_id);
+      }
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
+
+    const peerIds = Array.from(peerIdSet).slice(0, 20);
+    const placeholders = peerIds.map(() => '?').join(', ');
+
+    let evidenceRows: EvidenceSourceJoinRow[] = [];
+    try {
+      const res = await db
+        .prepare(
+          `SELECT e.source_id, e.evidence_type, e.field_name, e.evidence_value,
+                  s.source_type, s.reliability_score, s.dataset_family,
+                  s.permission_status, s.enabled
+           FROM business_evidence e
+           LEFT JOIN discovery_sources s ON s.id = e.source_id
+           WHERE e.discovered_business_id IN (${placeholders})`,
+        )
+        .bind(...peerIds)
+        .all<EvidenceSourceJoinRow>();
+      evidenceRows = res.results ?? [];
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+      // Fallback for pre-0006 schemas lacking dataset_family
+      const res = await db
+        .prepare(
+          `SELECT e.source_id, e.evidence_type, e.field_name, e.evidence_value,
+                  s.source_type, s.reliability_score,
+                  s.permission_status, s.enabled
+           FROM business_evidence e
+           LEFT JOIN discovery_sources s ON s.id = e.source_id
+           WHERE e.discovered_business_id IN (${placeholders})`,
+        )
+        .bind(...peerIds)
+        .all<EvidenceSourceJoinRow>();
+      evidenceRows = res.results ?? [];
+    }
+
+    // Check source approval status for the primary source
+    const primarySourceRow = await db
+      .prepare('SELECT permission_status, enabled FROM discovery_sources WHERE id = ?')
+      .bind(sourceId)
+      .first<{ permission_status: string; enabled: number }>();
+    const hasValidSourcePermission = Boolean(
+      primarySourceRow &&
+        primarySourceRow.permission_status === 'approved' &&
+        Number(primarySourceRow.enabled) === 1,
+    );
+
+    const hasClosureNotice = candidate.normalizedData?.closureNoticeDetected === true;
+    const allMatchSignals = new Set(topMatches.flatMap((m) => m.matchedSignals));
+    const allConflicts = topMatches.flatMap((m) => m.conflicts);
+    const hasPhoneConsistent =
+      allMatchSignals.has('phone_match') && !allConflicts.some((c) => c.field === 'phone');
+    const hasAddressCorroborated =
+      (allMatchSignals.has('address_match') || allMatchSignals.has('geo_very_close')) &&
+      !allConflicts.some((c) => c.field === 'address');
+
+    const signals: VerificationEvidenceSignal[] = evidenceRows.map((row) => ({
+      sourceId: row.source_id,
+      sourceType: row.source_type ?? 'other',
+      datasetFamily: row.dataset_family ?? null,
+      sourceReliability:
+        row.reliability_score !== null && row.reliability_score !== undefined
+          ? Number(row.reliability_score)
+          : undefined,
+      evidenceType: row.evidence_type,
+      fieldName: row.field_name,
+      isOfficialWebsiteConfirmed:
+        row.evidence_type === 'website_check' || row.source_id === 'official_website_structured',
+      isRegistryCorroborated:
+        row.evidence_type === 'registry_match' ||
+        row.source_type === 'public_registry' ||
+        row.source_type === 'government_portal',
+      isPhoneConsistent: hasPhoneConsistent,
+      isAddressCorroborated: hasAddressCorroborated,
+      isRecentActivity: Boolean(candidate.openingHours || candidate.website),
+      isClosureSignal: hasClosureNotice,
+      isOwnerVerified: false, // STRICT: bot discovery NEVER awards owner_verified
+    }));
+
+    // Inject contradiction signals if cross-source matches found conflicting fields on non-branch matches
+    const nonBranchConflicts = topMatches
+      .filter((m) => m.classification !== 'distinct_branch')
+      .flatMap((m) => m.conflicts);
+    for (const conflict of nonBranchConflicts) {
+      signals.push({
+        sourceId,
+        sourceType: 'other',
+        evidenceType: 'corroboration',
+        fieldName: conflict.field,
+        isContradictory: true,
+      });
+    }
+
+    const authenticity = evaluateCandidateAuthenticity(signals);
+
+    // Determine duplicate investigation status
+    const hasExactOrLikelyAgainstBusiness = topMatches.some(
+      (m) =>
+        m.targetKind === 'business' &&
+        (m.classification === 'exact_duplicate' ||
+          m.classification === 'likely_duplicate' ||
+          m.classification === 'possible_duplicate'),
+    );
+    const hasUncertainDuplicate = topMatches.some(
+      (m) =>
+        m.classification === 'possible_duplicate' ||
+        (m.classification === 'likely_duplicate' && m.conflicts.length > 0),
+    );
+    const hasPossibleDuplicate = hasExactOrLikelyAgainstBusiness || hasUncertainDuplicate;
+    const hasDistinctBranch =
+      !hasPossibleDuplicate && topMatches.some((m) => m.classification === 'distinct_branch');
+
+    const publishingDecision = evaluatePublishingDecision(
+      authenticity,
+      {
+        hasName: Boolean(candidate.name && candidate.name.trim()),
+        hasCategory: Boolean(candidate.category && candidate.category.trim()),
+        hasState: Boolean(candidate.state && candidate.state.trim()),
+        hasLocationOrContact: Boolean(
+          candidate.address ||
+            candidate.phone ||
+            candidate.website ||
+            (candidate.latitude !== null && candidate.longitude !== null),
+        ),
+        hasPendingDuplicateInvestigation: hasPossibleDuplicate,
+        hasValidSourcePermission,
+      },
+      {
+        autoPublishEnabled: botSettings.autoPublishEnabled,
+        autoPublishMinConfidence: botSettings.autoPublishMinConfidence,
+        autoPublishMinSources: botSettings.autoPublishMinSources,
+        reviewMinConfidence: botSettings.reviewMinConfidence,
+      },
+    );
+
+    const verificationNotesPayload = JSON.stringify({
+      confidenceScore: authenticity.confidenceScore,
+      corroboratingSourceCount: authenticity.corroboratingSourceCount,
+      verificationTier: authenticity.verificationTier,
+      contradictionCount: authenticity.contradictionCount,
+      closureSignalCount: authenticity.closureSignalCount,
+      reasons: authenticity.reasons,
+      publishingDecision: publishingDecision.explanation,
+      autoPublishAllowed: publishingDecision.allowAutoPublish,
+    }).slice(0, 1900);
+
+    const nextVerificationStatus =
+      authenticity.corroboratingSourceCount >= 2 ? 'source_corroborated' : 'unverified';
+
+    // Persist computed verification results onto discovered_businesses
+    try {
+      await db
+        .prepare(
+          `UPDATE discovered_businesses
+           SET confidence_score = ?,
+               corroborating_source_count = ?,
+               verification_tier = ?,
+               verification_status = ?,
+               lifecycle_status = ?,
+               review_status = ?,
+               verified_at = CASE WHEN ? = 1 THEN ? ELSE verified_at END,
+               verification_notes = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(
+          authenticity.confidenceScore,
+          authenticity.corroboratingSourceCount,
+          authenticity.verificationTier,
+          nextVerificationStatus,
+          publishingDecision.lifecycleStatus,
+          publishingDecision.reviewStatus,
+          publishingDecision.allowAutoPublish ? 1 : 0,
+          retrievedAt,
+          verificationNotesPayload,
+          retrievedAt,
+          candidateId,
+        )
+        .run();
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
+
+    // Auto-publish path (ONLY when explicitly enabled in bot settings AND all strict gates pass)
+    if (publishingDecision.allowAutoPublish) {
+      await ensureMonitoringRecord(db, {
+        discoveredBusinessId: candidateId,
+        checkIntervalDays: botSettings.monitoringDefaultDays,
+        now: retrievedAt,
+      }).catch(() => {});
+
+      await recordBusinessChangeHistory(db, {
+        discoveredBusinessId: candidateId,
+        fieldChanged: 'lifecycle_status',
+        oldValue: 'discovered',
+        newValue: 'published',
+        changeSource: 'verification_engine',
+        actorEmail: 'system:verification-engine',
+        reason: publishingDecision.explanation,
+        appliedMode: 'automatic',
+        now: retrievedAt,
+      }).catch(() => {});
+
+      return { queued: false, hasPossibleDuplicate, autoPublished: true };
+    }
+
+    // Human review queue path (idempotent per candidate + review_reason)
+    const reviewReason = hasPossibleDuplicate
+      ? 'possible_duplicate'
+      : publishingDecision.reviewReason ?? 'first_publication';
+    const suggestedAction = hasPossibleDuplicate
+      ? 'merge_duplicate'
+      : hasDistinctBranch
+        ? 'keep_separate_branch'
+        : publishingDecision.suggestedAction;
+
+    const existingPending = await db
+      .prepare(
+        `SELECT id FROM bot_review_queue
+         WHERE discovered_business_id = ?
+           AND review_reason = ?
+           AND review_status IN ('pending', 'in_review')
+         LIMIT 1`,
+      )
+      .bind(candidateId, reviewReason)
+      .first<{ id: string }>();
+
+    if (existingPending) {
+      await db
+        .prepare(
+          `UPDATE bot_review_queue
+           SET confidence_score = ?,
+               duplicate_candidates_json = ?,
+               evidence_refs_json = ?,
+               suggested_action = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(
+          authenticity.confidenceScore,
+          JSON.stringify(topMatches),
+          JSON.stringify(evidenceIds),
+          suggestedAction,
+          retrievedAt,
+          existingPending.id,
+        )
+        .run();
+      return { queued: false, hasPossibleDuplicate, autoPublished: false };
+    }
+
+    await db
+      .prepare(
+        `INSERT INTO bot_review_queue (
+          id, discovered_business_id, business_id, review_reason, confidence_score,
+          duplicate_candidates_json, evidence_refs_json, suggested_action, review_status,
+          created_at, updated_at
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .bind(
+        `rev_${crypto.randomUUID()}`,
+        candidateId,
+        reviewReason,
+        authenticity.confidenceScore,
+        JSON.stringify(topMatches),
+        JSON.stringify(evidenceIds),
+        suggestedAction,
+        retrievedAt,
+        retrievedAt,
+      )
+      .run();
+
+    return { queued: true, hasPossibleDuplicate, autoPublished: false };
+  } catch (err) {
+    if (isMissingSchemaError(err)) {
+      return { queued: false, hasPossibleDuplicate: false, autoPublished: false };
+    }
+    throw err;
+  }
+}
+
+async function findCrossSourceMatches(
+  db: D1Database,
+  params: {
+    candidateId: string;
+    sourceId: string;
+    candidate: NormalizedDiscoveredCandidate;
+    normalizedPhone: string | null;
+    canonicalDomain: string | null;
+  },
+): Promise<QueuedDuplicateCandidate[]> {
+  const { candidateId, sourceId, candidate, normalizedPhone, canonicalDomain } = params;
+  const candidateEntity: DeduplicationEntity = {
+    id: candidateId,
+    sourceId,
+    sourceRecordId: candidate.sourceRecordId,
+    name: candidate.name,
+    normalizedName: candidate.normalizedName,
+    category: candidate.category,
+    state: candidate.state,
+    lga: candidate.lga,
+    city: candidate.city,
+    address: candidate.address,
+    phone: candidate.phone,
+    secondaryPhone: candidate.secondaryPhone,
+    website: candidate.website,
+    latitude: candidate.latitude,
+    longitude: candidate.longitude,
+  };
+
+  const duplicateCandidates: QueuedDuplicateCandidate[] = [];
+
+  try {
+    // 1. Compare against approved member businesses
+    const bizClauses: string[] = [];
+    const bizBinds: unknown[] = [];
+    if (candidate.state) {
+      bizClauses.push('LOWER(state) = ?');
+      bizBinds.push(candidate.state.trim().toLowerCase());
+    }
+    if (candidate.phone) {
+      bizClauses.push('phone = ? OR secondary_phone = ?');
+      bizBinds.push(candidate.phone, candidate.phone);
+    }
+    if (canonicalDomain) {
+      bizClauses.push("LOWER(COALESCE(website, '')) LIKE ?");
+      bizBinds.push(`%${canonicalDomain}%`);
+    }
+
+    if (bizClauses.length > 0) {
+      const bizRes = await db
+        .prepare(
+          `SELECT id, name, category, state, lga, address, phone, secondary_phone, website, cac_number
+           FROM businesses
+           WHERE status = 'approved' AND (${bizClauses.join(' OR ')})
+           LIMIT 50`,
+        )
+        .bind(...bizBinds)
+        .all<MatchComparisonRow>();
+
+      for (const row of bizRes.results ?? []) {
+        const match = evaluateBusinessMatch(candidateEntity, {
+          id: row.id,
+          name: row.name,
+          category: row.category,
+          state: row.state,
+          lga: row.lga,
+          address: row.address,
+          phone: row.phone,
+          secondaryPhone: row.secondary_phone,
+          website: row.website,
+          cacNumber: row.cac_number,
+        });
+        if (match.decision !== 'unrelated') {
+          duplicateCandidates.push({
+            candidateId: row.id,
+            targetName: row.name,
+            targetKind: 'business',
+            classification: match.decision,
+            score: match.score,
+            matchedSignals: match.matchedSignals,
+            conflicts: match.conflicts,
+            reason: match.reason,
+          });
+        }
+      }
+    }
+
+    // 2. Compare against other active discovered candidates
+    const discClauses: string[] = [];
+    const discBinds: unknown[] = [candidateId];
+    if (candidate.state) {
+      discClauses.push("LOWER(COALESCE(state, '')) = ?");
+      discBinds.push(candidate.state.trim().toLowerCase());
+    }
+    if (normalizedPhone) {
+      discClauses.push('normalized_phone = ?');
+      discBinds.push(normalizedPhone);
+    }
+    if (canonicalDomain) {
+      discClauses.push('canonical_domain = ?');
+      discBinds.push(canonicalDomain);
+    }
+
+    if (discClauses.length > 0) {
+      const discRes = await db
+        .prepare(
+          `SELECT id, source_id, source_record_id, name, category, state, lga, address,
+                  phone, secondary_phone, website, latitude, longitude
+           FROM discovered_businesses
+           WHERE id != ?
+             AND review_status NOT IN ('rejected', 'duplicate')
+             AND (${discClauses.join(' OR ')})
+           LIMIT 50`,
+        )
+        .bind(...discBinds)
+        .all<MatchComparisonRow>();
+
+      for (const row of discRes.results ?? []) {
+        const match = evaluateBusinessMatch(candidateEntity, {
+          id: row.id,
+          sourceId: row.source_id,
+          sourceRecordId: row.source_record_id,
+          name: row.name,
+          category: row.category,
+          state: row.state,
+          lga: row.lga,
+          address: row.address,
+          phone: row.phone,
+          secondaryPhone: row.secondary_phone,
+          website: row.website,
+          latitude: row.latitude,
+          longitude: row.longitude,
+        });
+        if (match.decision !== 'unrelated') {
+          duplicateCandidates.push({
+            candidateId: row.id,
+            targetName: row.name,
+            targetKind: 'discovered_business',
+            classification: match.decision,
+            score: match.score,
+            matchedSignals: match.matchedSignals,
+            conflicts: match.conflicts,
+            reason: match.reason,
+          });
+        }
+      }
+    }
+  } catch (err) {
+    if (!isMissingSchemaError(err)) throw err;
+  }
+
+  duplicateCandidates.sort((a, b) => b.score - a.score);
+  return duplicateCandidates.slice(0, 5);
 }
 
 export async function recordDiscoverySourceSuccess(
@@ -124,22 +883,39 @@ export async function ingestDiscoveredCandidates(
 ): Promise<IngestCandidatesSummary> {
   const { attribution, candidates, retrievedAt } = params;
   const licenceReference = `${attribution.licenceName} (${attribution.licenceUrl})`;
+  const botSettings = await getDiscoveryBotSettings(db);
 
   let acceptedCount = 0;
+  let rejectedCount = 0;
+  const rejectionReasons: Record<string, number> = {};
   let duplicateCount = 0;
   let updatedCount = 0;
   let evidenceInsertedCount = 0;
+  let identityLinksCreatedCount = 0;
+  let queuedForReviewCount = 0;
+  let possibleDuplicateCount = 0;
+  let autoPublishedCount = 0;
 
   for (const candidate of candidates) {
-    const rawJson = JSON.stringify(candidate.rawSourceData);
-    const normalizedJson = JSON.stringify(candidate.normalizedData);
+    // Per-candidate validation isolates malformed records without aborting the batch.
+    const validation = validateCandidateBeforePersistence(candidate);
+    if (!validation.ok) {
+      rejectedCount += 1;
+      rejectionReasons[validation.reason] = (rejectionReasons[validation.reason] ?? 0) + 1;
+      continue;
+    }
+
+    const rawJson = JSON.stringify(candidate.rawSourceData ?? {});
+    const normalizedJson = JSON.stringify(candidate.normalizedData ?? {});
     const effectiveSourceTs = candidate.sourceTimestamp ?? params.sourceDataTimestamp ?? null;
+    const normalizedPhone = normalizeNigerianPhone(candidate.phone)?.e164 ?? null;
+    const canonicalDomain = extractCanonicalDomain(candidate.website);
 
     const existing = await db
       .prepare(
         `SELECT id, name, category, subcategory, state, lga, city, address,
                 phone, secondary_phone, email, website, latitude, longitude,
-                opening_hours, description, raw_source_data_json
+                opening_hours, description, raw_source_data_json, review_status
          FROM discovered_businesses
          WHERE source_id = ? AND source_record_id = ?`,
       )
@@ -148,7 +924,17 @@ export async function ingestDiscoveredCandidates(
 
     if (!existing) {
       const candidateId = `dbiz_${crypto.randomUUID()}`;
-      await db
+      const { stmts: evidenceStmts, evidenceIds } = buildInitialEvidenceStatements(db, {
+        candidateId,
+        attribution,
+        licenceReference,
+        candidate,
+        effectiveSourceTs,
+        retrievedAt,
+      });
+
+      // Atomic persistence: candidate row + initial evidence rows execute in ONE D1 batch transaction.
+      const insertCandidateModern = db
         .prepare(
           `INSERT INTO discovered_businesses (
             id, source_id, source_record_id, source_record_type, source_url,
@@ -158,6 +944,8 @@ export async function ingestDiscoveredCandidates(
             latitude, longitude, opening_hours, description,
             raw_source_data_json, normalized_data_json, identity_hash,
             confidence_score, verification_status, review_status,
+            lifecycle_status, attribution_text, source_licence_url,
+            canonical_domain, normalized_phone,
             first_seen_at, last_seen_at, last_checked_at, created_at, updated_at
           ) VALUES (
             ?, ?, ?, ?, ?,
@@ -167,6 +955,8 @@ export async function ingestDiscoveredCandidates(
             ?, ?, ?, ?,
             ?, ?, ?,
             ?, 'unverified', 'needs_review',
+            'pending_admin_review', ?, ?,
+            ?, ?,
             ?, ?, ?, ?, ?
           )`,
         )
@@ -196,55 +986,140 @@ export async function ingestDiscoveredCandidates(
           rawJson,
           normalizedJson,
           candidate.identityHash,
-          candidate.confidenceScore,
+          Math.max(0, Math.min(1, Number(candidate.confidenceScore) || 0)),
+          attribution.attributionText,
+          attribution.licenceUrl,
+          canonicalDomain,
+          normalizedPhone,
           retrievedAt,
           retrievedAt,
           retrievedAt,
           retrievedAt,
           retrievedAt,
-        )
-        .run();
+        );
+
+      try {
+        await db.batch([insertCandidateModern, ...evidenceStmts]);
+      } catch (err) {
+        if (!isMissingSchemaError(err)) throw err;
+        // Fallback atomic batch for pre-0005 schemas lacking attribution/lifecycle columns.
+        const insertCandidateLegacy = db
+          .prepare(
+            `INSERT INTO discovered_businesses (
+              id, source_id, source_record_id, source_record_type, source_url,
+              name, normalized_name, category, subcategory,
+              country, state, lga, city, address,
+              phone, secondary_phone, email, website,
+              latitude, longitude, opening_hours, description,
+              raw_source_data_json, normalized_data_json, identity_hash,
+              confidence_score, verification_status, review_status,
+              first_seen_at, last_seen_at, last_checked_at, created_at, updated_at
+            ) VALUES (
+              ?, ?, ?, ?, ?,
+              ?, ?, ?, ?,
+              ?, ?, ?, ?, ?,
+              ?, ?, ?, ?,
+              ?, ?, ?, ?,
+              ?, ?, ?,
+              ?, 'unverified', 'needs_review',
+              ?, ?, ?, ?, ?
+            )`,
+          )
+          .bind(
+            candidateId,
+            attribution.sourceId,
+            candidate.sourceRecordId,
+            candidate.sourceRecordType,
+            candidate.sourceUrl,
+            candidate.name,
+            candidate.normalizedName,
+            candidate.category,
+            candidate.subcategory,
+            candidate.country,
+            candidate.state,
+            candidate.lga,
+            candidate.city,
+            candidate.address,
+            candidate.phone,
+            candidate.secondaryPhone,
+            candidate.email,
+            candidate.website,
+            candidate.latitude,
+            candidate.longitude,
+            candidate.openingHours,
+            candidate.description,
+            rawJson,
+            normalizedJson,
+            candidate.identityHash,
+            Math.max(0, Math.min(1, Number(candidate.confidenceScore) || 0)),
+            retrievedAt,
+            retrievedAt,
+            retrievedAt,
+            retrievedAt,
+            retrievedAt,
+          );
+        await db.batch([insertCandidateLegacy, ...evidenceStmts]);
+      }
 
       acceptedCount += 1;
+      evidenceInsertedCount += evidenceStmts.length;
 
-      if (candidate.evidence.length > 0) {
-        const stmts = candidate.evidence.map((ev) =>
-          db
-            .prepare(
-              `INSERT INTO business_evidence (
-                id, discovered_business_id, source_id, evidence_type, field_name,
-                evidence_value, source_url, source_record_id, source_timestamp,
-                collected_at, confidence, licence_reference, attribution_text,
-                notes, created_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            )
-            .bind(
-              `bev_${crypto.randomUUID()}`,
-              candidateId,
-              attribution.sourceId,
-              ev.evidenceType,
-              ev.fieldName,
-              ev.evidenceValue,
-              ev.sourceUrl,
-              ev.sourceRecordId,
-              ev.sourceTimestamp ?? effectiveSourceTs,
-              retrievedAt,
-              ev.confidence,
-              licenceReference,
-              attribution.attributionText,
-              ev.notes ?? null,
-              retrievedAt,
-            ),
-        );
-        await db.batch(stmts);
-        evidenceInsertedCount += stmts.length;
-      }
+      // Cross-source deduplication & durable identity linking
+      const topMatches = await findCrossSourceMatches(db, {
+        candidateId,
+        sourceId: attribution.sourceId,
+        candidate,
+        normalizedPhone,
+        canonicalDomain,
+      });
+
+      const linkOutcome = await persistIdentityLinks(db, {
+        candidateId,
+        matches: topMatches,
+        retrievedAt,
+      });
+      identityLinksCreatedCount += linkOutcome.linksCreated;
+
+      // Real verification engine & controlled publishing / review gate
+      const reviewOutcome = await runVerificationAndPublishingGate(db, {
+        candidateId,
+        sourceId: attribution.sourceId,
+        candidate,
+        topMatches,
+        corroboratingPeerIds: linkOutcome.corroboratingPeerIds,
+        evidenceIds,
+        botSettings,
+        retrievedAt,
+      });
+      if (reviewOutcome.queued) queuedForReviewCount += 1;
+      if (reviewOutcome.hasPossibleDuplicate) possibleDuplicateCount += 1;
+      if (reviewOutcome.autoPublished) autoPublishedCount += 1;
 
       continue;
     }
 
     // Repeated import of the same (source_id, source_record_id): never create a duplicate row.
     duplicateCount += 1;
+
+    // Self-heal missing initial evidence if an older record somehow had 0 evidence rows.
+    const evCountRow = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM business_evidence WHERE discovered_business_id = ?')
+      .bind(existing.id)
+      .first<{ cnt: number }>();
+    if (Number(evCountRow?.cnt ?? 0) === 0) {
+      const { stmts: healStmts } = buildInitialEvidenceStatements(db, {
+        candidateId: existing.id,
+        attribution,
+        licenceReference,
+        candidate,
+        effectiveSourceTs,
+        retrievedAt,
+      });
+      if (healStmts.length > 0) {
+        await db.batch(healStmts);
+        evidenceInsertedCount += healStmts.length;
+      }
+    }
 
     const prevTags = normalizeTagMap(existing.raw_source_data_json);
     const nextTags = normalizeTagMap(rawJson);
@@ -293,69 +1168,8 @@ export async function ingestDiscoveredCandidates(
     }
 
     updatedCount += 1;
-    // Update candidate fields & raw/normalized snapshots without promoting verification/review status.
-    await db
-      .prepare(
-        `UPDATE discovered_businesses
-         SET source_record_type = ?,
-             source_url = ?,
-             name = ?,
-             normalized_name = ?,
-             category = ?,
-             subcategory = ?,
-             state = ?,
-             lga = ?,
-             city = ?,
-             address = ?,
-             phone = ?,
-             secondary_phone = ?,
-             email = ?,
-             website = ?,
-             latitude = ?,
-             longitude = ?,
-             opening_hours = ?,
-             description = ?,
-             raw_source_data_json = ?,
-             normalized_data_json = ?,
-             identity_hash = ?,
-             confidence_score = ?,
-             last_seen_at = CASE WHEN ? > last_seen_at THEN ? ELSE last_seen_at END,
-             last_checked_at = ?,
-             updated_at = ?
-         WHERE id = ?`,
-      )
-      .bind(
-        candidate.sourceRecordType,
-        candidate.sourceUrl,
-        candidate.name,
-        candidate.normalizedName,
-        candidate.category,
-        candidate.subcategory,
-        candidate.state,
-        candidate.lga,
-        candidate.city,
-        candidate.address,
-        candidate.phone,
-        candidate.secondaryPhone,
-        candidate.email,
-        candidate.website,
-        candidate.latitude,
-        candidate.longitude,
-        candidate.openingHours,
-        candidate.description,
-        rawJson,
-        normalizedJson,
-        candidate.identityHash,
-        candidate.confidenceScore,
-        retrievedAt,
-        retrievedAt,
-        retrievedAt,
-        retrievedAt,
-        existing.id,
-      )
-      .run();
 
-    // Append diff evidence without erasing previously collected evidence.
+    // Build diff evidence statements and execute candidate update + diff evidence atomically in one batch.
     const diffStmts: D1PreparedStatement[] = [];
     if (hasTagChanges) {
       diffStmts.push(
@@ -380,7 +1194,7 @@ export async function ingestDiscoveredCandidates(
             candidate.confidenceScore,
             licenceReference,
             attribution.attributionText,
-            `Detected updated OSM tags (${Object.keys(tagDiff).join(', ')}) on re-import.`,
+            `Detected updated source tags (${Object.keys(tagDiff).join(', ')}) on re-import.`,
             retrievedAt,
           ),
       );
@@ -420,17 +1234,181 @@ export async function ingestDiscoveredCandidates(
       );
     }
 
-    if (diffStmts.length > 0) {
-      await db.batch(diffStmts);
-      evidenceInsertedCount += diffStmts.length;
+    const updateModernStmt = db
+      .prepare(
+        `UPDATE discovered_businesses
+         SET source_record_type = ?,
+             source_url = ?,
+             name = ?,
+             normalized_name = ?,
+             category = ?,
+             subcategory = ?,
+             state = ?,
+             lga = ?,
+             city = ?,
+             address = ?,
+             phone = ?,
+             secondary_phone = ?,
+             email = ?,
+             website = ?,
+             latitude = ?,
+             longitude = ?,
+             opening_hours = ?,
+             description = ?,
+             raw_source_data_json = ?,
+             normalized_data_json = ?,
+             identity_hash = ?,
+             attribution_text = COALESCE(attribution_text, ?),
+             source_licence_url = COALESCE(source_licence_url, ?),
+             canonical_domain = ?,
+             normalized_phone = ?,
+             last_seen_at = CASE WHEN ? > last_seen_at THEN ? ELSE last_seen_at END,
+             last_checked_at = ?,
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(
+        candidate.sourceRecordType,
+        candidate.sourceUrl,
+        candidate.name,
+        candidate.normalizedName,
+        candidate.category,
+        candidate.subcategory,
+        candidate.state,
+        candidate.lga,
+        candidate.city,
+        candidate.address,
+        candidate.phone,
+        candidate.secondaryPhone,
+        candidate.email,
+        candidate.website,
+        candidate.latitude,
+        candidate.longitude,
+        candidate.openingHours,
+        candidate.description,
+        rawJson,
+        normalizedJson,
+        candidate.identityHash,
+        attribution.attributionText,
+        attribution.licenceUrl,
+        canonicalDomain,
+        normalizedPhone,
+        retrievedAt,
+        retrievedAt,
+        retrievedAt,
+        retrievedAt,
+        existing.id,
+      );
+
+    try {
+      await db.batch([updateModernStmt, ...diffStmts]);
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+      const updateLegacyStmt = db
+        .prepare(
+          `UPDATE discovered_businesses
+           SET source_record_type = ?,
+               source_url = ?,
+               name = ?,
+               normalized_name = ?,
+               category = ?,
+               subcategory = ?,
+               state = ?,
+               lga = ?,
+               city = ?,
+               address = ?,
+               phone = ?,
+               secondary_phone = ?,
+               email = ?,
+               website = ?,
+               latitude = ?,
+               longitude = ?,
+               opening_hours = ?,
+               description = ?,
+               raw_source_data_json = ?,
+               normalized_data_json = ?,
+               identity_hash = ?,
+               last_seen_at = CASE WHEN ? > last_seen_at THEN ? ELSE last_seen_at END,
+               last_checked_at = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(
+          candidate.sourceRecordType,
+          candidate.sourceUrl,
+          candidate.name,
+          candidate.normalizedName,
+          candidate.category,
+          candidate.subcategory,
+          candidate.state,
+          candidate.lga,
+          candidate.city,
+          candidate.address,
+          candidate.phone,
+          candidate.secondaryPhone,
+          candidate.email,
+          candidate.website,
+          candidate.latitude,
+          candidate.longitude,
+          candidate.openingHours,
+          candidate.description,
+          rawJson,
+          normalizedJson,
+          candidate.identityHash,
+          retrievedAt,
+          retrievedAt,
+          retrievedAt,
+          retrievedAt,
+          existing.id,
+        );
+      await db.batch([updateLegacyStmt, ...diffStmts]);
+    }
+
+    evidenceInsertedCount += diffStmts.length;
+
+    // Re-evaluate verification & controlled publishing when an unreviewed candidate receives updates/evidence
+    // (never overwrite human-decided approved, rejected, merged, or archived records).
+    if (existing.review_status === 'pending' || existing.review_status === 'needs_review') {
+      const topMatches = await findCrossSourceMatches(db, {
+        candidateId: existing.id,
+        sourceId: attribution.sourceId,
+        candidate,
+        normalizedPhone,
+        canonicalDomain,
+      });
+
+      const linkOutcome = await persistIdentityLinks(db, {
+        candidateId: existing.id,
+        matches: topMatches,
+        retrievedAt,
+      });
+      identityLinksCreatedCount += linkOutcome.linksCreated;
+
+      const reviewOutcome = await runVerificationAndPublishingGate(db, {
+        candidateId: existing.id,
+        sourceId: attribution.sourceId,
+        candidate,
+        topMatches,
+        corroboratingPeerIds: linkOutcome.corroboratingPeerIds,
+        evidenceIds: [],
+        botSettings,
+        retrievedAt,
+      });
+      if (reviewOutcome.autoPublished) autoPublishedCount += 1;
     }
   }
 
   return {
     discoveredCount: candidates.length,
     acceptedCount,
+    rejectedCount,
+    rejectionReasons,
     duplicateCount,
     updatedCount,
     evidenceInsertedCount,
+    identityLinksCreatedCount,
+    queuedForReviewCount,
+    possibleDuplicateCount,
+    autoPublishedCount,
   };
 }

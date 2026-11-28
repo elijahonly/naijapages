@@ -7,7 +7,7 @@
  * - Safe controlled publishing, duplicate merging, branch separation, relocation updates,
  *   closure confirmation, and archive restoration without destroying historical evidence.
  */
-import { cleanEmail, cleanPhone, cleanText, ValidationError } from '../../lib/validation';
+import { cleanEmail, cleanPhone, cleanText, safeHttpUrl, ValidationError } from '../../lib/validation';
 import type { AuthSessionUser, DiscoveryQueueBinding } from '../../types';
 import {
   getDiscoveryBotSettings,
@@ -16,9 +16,16 @@ import {
   type DiscoveryBotSettings,
 } from './botSettingsService';
 import { getNationalCoverageSummary, getNigeriaStateRef } from './coverageEngine';
-import { createDiscoveryJob, enqueueDiscoveryJob, retryDiscoveryJob } from './jobService';
+import {
+  createDiscoveryJob,
+  enqueueDiscoveryJob,
+  recoverStaleRunningJobs,
+  recoverUndispatchedJobs,
+  retryDiscoveryJob,
+} from './jobService';
 import { ensureMonitoringRecord } from './monitoring';
 import { extractCanonicalDomain, normalizeNigerianPhone } from './normalization';
+import { getSourceRateLimitSnapshots } from './rateLimiter';
 import { ensureDefaultDiscoverySources } from './sources/registry';
 
 function auditStmt(
@@ -40,12 +47,16 @@ function auditStmt(
 
 export async function getAdminDiscoveryOverview(db: D1Database) {
   await ensureDefaultDiscoverySources(db);
+  const now = Date.now();
 
   const [
     memberCountRow,
     discCountsRow,
     reviewCountsRow,
     jobCountsRow,
+    evidenceCountRow,
+    monitoringCountsRow,
+    cooldownCellsRow,
     sourcesRes,
     coverage,
     settings,
@@ -78,19 +89,82 @@ export async function getAdminDiscoveryOverview(db: D1Database) {
       .prepare(
         `SELECT
            SUM(CASE WHEN review_status = 'pending' THEN 1 ELSE 0 END) AS pending_reviews,
-           SUM(CASE WHEN review_status = 'pending' AND review_reason = 'possible_duplicate' THEN 1 ELSE 0 END) AS duplicate_candidates
+           SUM(CASE WHEN review_status = 'pending' AND review_reason = 'possible_duplicate' THEN 1 ELSE 0 END) AS duplicate_candidates,
+           SUM(CASE WHEN review_status = 'pending' AND review_reason IN ('suspected_closure', 'suspected_relocation', 'conflicting_data') THEN 1 ELSE 0 END) AS pending_monitoring_reviews
          FROM bot_review_queue`,
       )
-      .first<{ pending_reviews: number; duplicate_candidates: number }>(),
+      .first<{
+        pending_reviews: number;
+        duplicate_candidates: number;
+        pending_monitoring_reviews: number;
+      }>(),
     db
       .prepare(
         `SELECT
+           COUNT(*) AS total_jobs,
+           SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS pending_jobs,
            SUM(CASE WHEN status IN ('queued', 'running') THEN 1 ELSE 0 END) AS running_jobs,
            SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_jobs,
-           SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_jobs
+           SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_jobs,
+           SUM(CASE WHEN status = 'partially_completed' THEN 1 ELSE 0 END) AS partially_completed_jobs,
+           SUM(CASE WHEN attempts > 1 THEN 1 ELSE 0 END) AS retried_jobs,
+           SUM(discovered_count) AS sum_discovered,
+           SUM(accepted_count) AS sum_accepted,
+           SUM(rejected_count) AS sum_rejected,
+           SUM(duplicate_count) AS sum_duplicate,
+           AVG(CASE WHEN started_at IS NOT NULL AND completed_at IS NOT NULL AND completed_at >= started_at THEN (completed_at - started_at) ELSE NULL END) AS avg_processing_ms
          FROM discovery_jobs`,
       )
-      .first<{ running_jobs: number; failed_jobs: number; completed_jobs: number }>(),
+      .first<{
+        total_jobs: number;
+        pending_jobs: number;
+        running_jobs: number;
+        failed_jobs: number;
+        completed_jobs: number;
+        partially_completed_jobs: number;
+        retried_jobs: number;
+        sum_discovered: number;
+        sum_accepted: number;
+        sum_rejected: number;
+        sum_duplicate: number;
+        avg_processing_ms: number | null;
+      }>(),
+    db
+      .prepare(`SELECT COUNT(*) AS cnt FROM business_evidence`)
+      .first<{ cnt: number }>(),
+    db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total_monitored,
+           SUM(CASE WHEN health_status NOT IN ('archived', 'confirmed_closed') AND next_check_at <= ? THEN 1 ELSE 0 END) AS checks_due,
+           SUM(verification_attempts) AS total_checks_completed,
+           SUM(CASE WHEN health_status IN ('watch', 'potentially_outdated') THEN 1 ELSE 0 END) AS watch_or_outdated,
+           SUM(CASE WHEN health_status = 'relocated' THEN 1 ELSE 0 END) AS relocation_alerts,
+           SUM(CASE WHEN health_status = 'under_investigation' THEN 1 ELSE 0 END) AS closure_investigations,
+           SUM(CASE WHEN health_status IN ('confirmed_closed', 'archived') THEN 1 ELSE 0 END) AS confirmed_closures
+         FROM business_monitoring`,
+      )
+      .bind(now)
+      .first<{
+        total_monitored: number;
+        checks_due: number;
+        total_checks_completed: number;
+        watch_or_outdated: number;
+        relocation_alerts: number;
+        closure_investigations: number;
+        confirmed_closures: number;
+      }>()
+      .catch(() => null),
+    db
+      .prepare(
+        `SELECT
+           COUNT(*) AS scanned_cells,
+           SUM(CASE WHEN next_scan_after IS NOT NULL AND next_scan_after > ? THEN 1 ELSE 0 END) AS cells_in_cooldown
+         FROM discovery_coverage_cells`,
+      )
+      .bind(now)
+      .first<{ scanned_cells: number; cells_in_cooldown: number }>()
+      .catch(() => null),
     db
       .prepare(
         `SELECT id, name, source_type, base_url, licence_name, licence_url, attribution_text,
@@ -104,6 +178,27 @@ export async function getAdminDiscoveryOverview(db: D1Database) {
     getNationalCoverageSummary(db),
     getDiscoveryBotSettings(db),
   ]);
+
+  // Query Migration 0006 outbox dispatch metrics gracefully (optional on pre-0006 DBs)
+  const outboxCounts = await db
+    .prepare(
+      `SELECT
+         SUM(CASE WHEN status = 'queued' AND dispatch_status IN ('pending_dispatch', 'dispatch_failed') THEN 1 ELSE 0 END) AS undispatched_jobs,
+         SUM(CASE WHEN status = 'queued' AND dispatch_status = 'paused_deferred' THEN 1 ELSE 0 END) AS paused_deferred_jobs
+       FROM discovery_jobs`,
+    )
+    .first<{ undispatched_jobs: number; paused_deferred_jobs: number }>()
+    .catch(() => null);
+
+  const rawSources = (sourcesRes.results ?? []) as Array<Record<string, unknown>>;
+  const rateLimitSnapshots = await getSourceRateLimitSnapshots(
+    db,
+    rawSources.map((s) => ({
+      id: String(s.id),
+      rateLimitPerMinute: Number(s.rate_limit_per_minute) || 30,
+    })),
+    now,
+  );
 
   const memberListings = Number(memberCountRow?.cnt ?? 0);
   const publishedBotListings = Number(discCountsRow?.published_count ?? 0);
@@ -128,27 +223,57 @@ export async function getAdminDiscoveryOverview(db: D1Database) {
       discoveryJobsRunning: Number(jobCountsRow?.running_jobs ?? 0),
       failedJobs: Number(jobCountsRow?.failed_jobs ?? 0),
       completedJobs: Number(jobCountsRow?.completed_jobs ?? 0),
+      totalJobs: Number(jobCountsRow?.total_jobs ?? 0),
+      pendingJobs: Number(jobCountsRow?.pending_jobs ?? 0),
+      partiallyCompletedJobs: Number(jobCountsRow?.partially_completed_jobs ?? 0),
+      retriedJobs: Number(jobCountsRow?.retried_jobs ?? 0),
+      undispatchedJobs: Number(outboxCounts?.undispatched_jobs ?? 0),
+      pausedDeferredJobs: Number(outboxCounts?.paused_deferred_jobs ?? 0),
+      averageProcessingMs:
+        jobCountsRow?.avg_processing_ms !== null && jobCountsRow?.avg_processing_ms !== undefined
+          ? Math.round(Number(jobCountsRow.avg_processing_ms))
+          : 0,
+      totalCandidatesDiscovered: Number(jobCountsRow?.sum_discovered ?? 0),
+      totalCandidatesAccepted: Number(jobCountsRow?.sum_accepted ?? 0),
+      totalCandidatesRejected: Number(jobCountsRow?.sum_rejected ?? 0),
+      totalDuplicates: Number(jobCountsRow?.sum_duplicate ?? 0),
+      totalEvidenceRecords: Number(evidenceCountRow?.cnt ?? 0),
+      businessesMonitored: Number(monitoringCountsRow?.total_monitored ?? 0),
+      monitoringChecksDue: Number(monitoringCountsRow?.checks_due ?? 0),
+      monitoringChecksCompleted: Number(monitoringCountsRow?.total_checks_completed ?? 0),
+      relocationAlerts: Number(monitoringCountsRow?.relocation_alerts ?? 0),
+      closureInvestigations: Number(monitoringCountsRow?.closure_investigations ?? 0),
+      pendingMonitoringReviews: Number(reviewCountsRow?.pending_monitoring_reviews ?? 0),
+      cellsScanned: Number(cooldownCellsRow?.scanned_cells ?? 0),
+      cellsInCooldown: Number(cooldownCellsRow?.cells_in_cooldown ?? 0),
     },
-    sources: (sourcesRes.results ?? []).map((s: Record<string, unknown>) => ({
-      id: String(s.id),
-      name: String(s.name),
-      sourceType: String(s.source_type),
-      baseUrl: String(s.base_url),
-      licenceName: String(s.licence_name),
-      licenceUrl: s.licence_url ? String(s.licence_url) : null,
-      attributionText: s.attribution_text ? String(s.attribution_text) : null,
-      permissionStatus: String(s.permission_status),
-      enabled: Boolean(s.enabled),
-      rateLimitPerMinute: Number(s.rate_limit_per_minute) || 30,
-      integrationType: String(s.integration_type ?? 'api'),
-      healthStatus: String(s.health_status ?? 'unknown'),
-      reliabilityScore: Number(s.reliability_score ?? 0.65),
-      consecutiveFailures: Number(s.consecutive_failures ?? 0),
-      circuitOpenUntil: s.circuit_open_until ? Number(s.circuit_open_until) : null,
-      lastSuccessfulSync: s.last_successful_sync ? Number(s.last_successful_sync) : null,
-      lastFailedSync: s.last_failed_sync ? Number(s.last_failed_sync) : null,
-      lastError: s.last_error ? String(s.last_error) : null,
-    })),
+    sources: rawSources.map((s) => {
+      const id = String(s.id);
+      const rateSnap = rateLimitSnapshots.get(id);
+      return {
+        id,
+        name: String(s.name),
+        sourceType: String(s.source_type),
+        baseUrl: String(s.base_url),
+        licenceName: String(s.licence_name),
+        licenceUrl: s.licence_url ? String(s.licence_url) : null,
+        attributionText: s.attribution_text ? String(s.attribution_text) : null,
+        permissionStatus: String(s.permission_status),
+        enabled: Boolean(s.enabled),
+        rateLimitPerMinute: Number(s.rate_limit_per_minute) || 30,
+        requestsInCurrentMinute: rateSnap?.requestsInWindow ?? 0,
+        remainingInCurrentMinute: rateSnap?.remainingInWindow ?? (Number(s.rate_limit_per_minute) || 30),
+        activeInFlight: rateSnap?.activeInFlight ?? 0,
+        integrationType: String(s.integration_type ?? 'api'),
+        healthStatus: String(s.health_status ?? 'unknown'),
+        reliabilityScore: Number(s.reliability_score ?? 0.65),
+        consecutiveFailures: Number(s.consecutive_failures ?? 0),
+        circuitOpenUntil: s.circuit_open_until ? Number(s.circuit_open_until) : null,
+        lastSuccessfulSync: s.last_successful_sync ? Number(s.last_successful_sync) : null,
+        lastFailedSync: s.last_failed_sync ? Number(s.last_failed_sync) : null,
+        lastError: s.last_error ? String(s.last_error) : null,
+      };
+    }),
     coverage,
     settings,
   };
@@ -176,6 +301,7 @@ export async function listAdminReviewQueue(
               d.source_id AS candidate_source_id,
               d.source_url AS candidate_source_url,
               d.verification_tier AS candidate_verification_tier,
+              d.verification_notes AS candidate_verification_notes,
               d.lifecycle_status AS candidate_lifecycle_status,
               d.corroborating_source_count AS candidate_source_count,
               d.attribution_text AS candidate_attribution
@@ -240,6 +366,9 @@ export async function listAdminReviewQueue(
             sourceId: row.candidate_source_id ? String(row.candidate_source_id) : null,
             sourceUrl: row.candidate_source_url ? String(row.candidate_source_url) : null,
             verificationTier: String(row.candidate_verification_tier ?? 'discovered'),
+            verificationNotes: row.candidate_verification_notes
+              ? String(row.candidate_verification_notes)
+              : null,
             lifecycleStatus: String(row.candidate_lifecycle_status ?? 'discovered'),
             corroboratingSourceCount: Number(row.candidate_source_count ?? 1),
             attributionText: row.candidate_attribution ? String(row.candidate_attribution) : null,
@@ -299,6 +428,22 @@ export async function decideAdminReviewQueueItem(
     throw new ValidationError('Review queue task was not found.', 404, 'NOT_FOUND');
   }
 
+  // Concurrency guard: prevent two administrators from applying conflicting terminal decisions
+  // on the same review task (allow explicit restore_archived on already-approved/closed items).
+  const isTerminalOpenCheck =
+    payload.action !== 'edit_candidate' && payload.action !== 'restore_archived';
+  if (
+    isTerminalOpenCheck &&
+    item.review_status !== 'pending' &&
+    item.review_status !== 'in_review'
+  ) {
+    throw new ValidationError(
+      `Review queue task "${reviewId}" was already decided (current status: ${item.review_status}).`,
+      409,
+      'REVIEW_CONFLICT',
+    );
+  }
+
   const note = cleanText(payload.note ?? '', 500) || null;
   const discId = item.discovered_business_id;
 
@@ -317,7 +462,23 @@ export async function decideAdminReviewQueueItem(
       const nextAddr = e.address !== undefined ? cleanText(e.address, 240) || null : existing.address;
       const nextPhone = e.phone !== undefined ? (cleanPhone(e.phone) || null) : existing.phone;
       const nextNormPhone = nextPhone ? (normalizeNigerianPhone(nextPhone)?.e164 ?? null) : null;
-      const nextWebsite = e.website !== undefined ? cleanText(e.website, 300) || null : existing.website;
+      let nextWebsite = existing.website;
+      if (e.website !== undefined) {
+        const trimmedWebsite = e.website.trim();
+        if (!trimmedWebsite) {
+          nextWebsite = null;
+        } else {
+          const validUrl = safeHttpUrl(trimmedWebsite, { max: 300 });
+          if (!validUrl) {
+            throw new ValidationError(
+              'Website must be a valid http:// or https:// URL.',
+              400,
+              'INVALID_URL',
+            );
+          }
+          nextWebsite = validUrl;
+        }
+      }
       const nextDomain = nextWebsite ? extractCanonicalDomain(nextWebsite) : null;
       const nextEmail = e.email !== undefined ? (cleanEmail(e.email) || null) : existing.email;
 
@@ -393,6 +554,20 @@ export async function decideAdminReviewQueueItem(
           .run();
 
         await ensureMonitoringRecord(db, { discoveredBusinessId: discId, now });
+        if (payload.action === 'keep_separate_branch') {
+          await db
+            .prepare(
+              `UPDATE business_identity_links
+               SET resolution_status = 'confirmed_distinct_branch',
+                   resolved_by = ?,
+                   resolved_at = ?,
+                   updated_at = ?
+               WHERE discovered_business_id = ?`,
+            )
+            .bind(admin.email, now, now, discId)
+            .run()
+            .catch(() => {});
+        }
         await recordBusinessChangeHistory(db, {
           discoveredBusinessId: discId,
           fieldChanged: 'lifecycle_status',
@@ -424,6 +599,18 @@ export async function decideAdminReviewQueueItem(
           )
           .bind(note ?? 'Marked duplicate by administrator.', now, discId)
           .run();
+        await db
+          .prepare(
+            `UPDATE business_identity_links
+             SET resolution_status = 'confirmed_same_entity',
+                 resolved_by = ?,
+                 resolved_at = ?,
+                 updated_at = ?
+             WHERE discovered_business_id = ?`,
+          )
+          .bind(admin.email, now, now, discId)
+          .run()
+          .catch(() => {});
         await recordBusinessChangeHistory(db, {
           discoveredBusinessId: discId,
           fieldChanged: 'lifecycle_status',
@@ -627,21 +814,46 @@ export async function decideAdminReviewQueueItem(
     }
   }
 
-  await db.batch([
-    db
-      .prepare(
-        `UPDATE bot_review_queue
-         SET review_status = ?,
-             admin_decision = ?,
-             admin_note = COALESCE(?, admin_note),
-             decided_by = ?,
-             decided_at = ?,
-             updated_at = ?
-         WHERE id = ?`,
-      )
-      .bind(nextQueueStatus, payload.action, note, admin.email, now, now, reviewId),
-    auditStmt(db, admin, `discovery.review.${payload.action}`, 'bot_review_queue', reviewId, summary, now),
-  ]);
+  const queueUpdate = await db
+    .prepare(
+      isTerminalOpenCheck
+        ? `UPDATE bot_review_queue
+           SET review_status = ?,
+               admin_decision = ?,
+               admin_note = COALESCE(?, admin_note),
+               decided_by = ?,
+               decided_at = ?,
+               updated_at = ?
+           WHERE id = ? AND review_status IN ('pending', 'in_review')`
+        : `UPDATE bot_review_queue
+           SET review_status = ?,
+               admin_decision = ?,
+               admin_note = COALESCE(?, admin_note),
+               decided_by = ?,
+               decided_at = ?,
+               updated_at = ?
+           WHERE id = ?`,
+    )
+    .bind(nextQueueStatus, payload.action, note, admin.email, now, now, reviewId)
+    .run();
+
+  if (isTerminalOpenCheck && Number(queueUpdate.meta?.changes ?? 0) !== 1) {
+    throw new ValidationError(
+      `Review queue task "${reviewId}" was concurrently decided by another administrator.`,
+      409,
+      'REVIEW_CONFLICT',
+    );
+  }
+
+  await auditStmt(
+    db,
+    admin,
+    `discovery.review.${payload.action}`,
+    'bot_review_queue',
+    reviewId,
+    summary,
+    now,
+  ).run();
 
   return { updated: true, reviewStatus: nextQueueStatus };
 }
@@ -857,6 +1069,70 @@ export async function retryAdminDiscoveryJob(
     now,
   ).run();
   return { job, enqueued };
+}
+
+export async function recoverAdminDiscoveryJobs(
+  db: D1Database,
+  queue: DiscoveryQueueBinding | undefined,
+  admin: AuthSessionUser,
+  opts: { staleTimeoutMs?: number; limit?: number } = {},
+) {
+  const now = Date.now();
+  const stale = await recoverStaleRunningJobs(db, {
+    staleTimeoutMs: opts.staleTimeoutMs ?? 300_000,
+    limit: opts.limit ?? 25,
+    now,
+  });
+
+  const enqueuedStale: string[] = [];
+  const errors: string[] = [];
+  if (queue) {
+    for (const jobId of stale.requeuedIds) {
+      try {
+        await enqueueDiscoveryJob(db, queue, jobId, {
+          correlationId: `admin-recover:${admin.id}:${jobId}`,
+          now,
+        });
+        enqueuedStale.push(jobId);
+      } catch (err) {
+        errors.push(`stale(${jobId}): ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
+  const outbox = queue
+    ? await recoverUndispatchedJobs(db, queue, {
+        limit: opts.limit ?? 25,
+        includePausedDeferred: true,
+        ignoreBackoff: true,
+        correlationPrefix: `admin-outbox:${admin.id}`,
+        now,
+      })
+    : { recoveredJobIds: [], failedJobIds: [], errors: [] };
+
+  errors.push(...outbox.errors);
+
+  await auditStmt(
+    db,
+    admin,
+    'discovery.jobs.recover',
+    'discovery_job',
+    'batch',
+    `Recovered stale=${stale.requeuedIds.length} (failed=${stale.failedIds.length}), outbox=${outbox.recoveredJobIds.length}`,
+    now,
+  ).run();
+
+  return {
+    recoveredStaleJobIds: stale.requeuedIds,
+    failedStaleJobIds: stale.failedIds,
+    enqueuedStaleJobIds: enqueuedStale,
+    recoveredOutboxJobIds: outbox.recoveredJobIds,
+    staleRecoveredCount: stale.requeuedIds.length,
+    staleFailedCount: stale.failedIds.length,
+    outboxDispatchedCount: outbox.recoveredJobIds.length,
+    outboxFailedCount: outbox.failedJobIds.length,
+    errors,
+  };
 }
 
 export async function listAdminMonitoringRecords(db: D1Database, limit = 60) {

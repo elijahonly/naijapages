@@ -8,7 +8,9 @@ export interface DiscoveryBotSettings {
   discoveryPaused: boolean;
   monitoringPaused: boolean;
   dailyJobLimit: number;
+  dailyMonitoringLimit: number;
   maxBatchSize: number;
+  autoPublishEnabled: boolean;
   autoPublishMinConfidence: number;
   autoPublishMinSources: number;
   reviewMinConfidence: number;
@@ -25,7 +27,9 @@ export const DEFAULT_BOT_SETTINGS: DiscoveryBotSettings = {
   discoveryPaused: false,
   monitoringPaused: false,
   dailyJobLimit: 25,
+  dailyMonitoringLimit: 50,
   maxBatchSize: 50,
+  autoPublishEnabled: false,
   autoPublishMinConfidence: 0.85,
   autoPublishMinSources: 2,
   reviewMinConfidence: 0.35,
@@ -42,7 +46,9 @@ interface BotSettingsRow {
   discovery_paused: number;
   monitoring_paused: number;
   daily_job_limit: number;
+  daily_monitoring_limit?: number | null;
   max_batch_size: number;
+  auto_publish_enabled?: number | null;
   auto_publish_min_confidence: number;
   auto_publish_min_sources: number;
   review_min_confidence: number;
@@ -65,7 +71,10 @@ export async function getDiscoveryBotSettings(db: D1Database): Promise<Discovery
       discoveryPaused: Boolean(row.discovery_paused),
       monitoringPaused: Boolean(row.monitoring_paused),
       dailyJobLimit: Number(row.daily_job_limit) || DEFAULT_BOT_SETTINGS.dailyJobLimit,
+      dailyMonitoringLimit:
+        Number(row.daily_monitoring_limit) || DEFAULT_BOT_SETTINGS.dailyMonitoringLimit,
       maxBatchSize: Number(row.max_batch_size) || DEFAULT_BOT_SETTINGS.maxBatchSize,
+      autoPublishEnabled: Boolean(row.auto_publish_enabled ?? 0),
       autoPublishMinConfidence: Number(row.auto_publish_min_confidence) || 0.85,
       autoPublishMinSources: Number(row.auto_publish_min_sources) || 2,
       reviewMinConfidence: Number(row.review_min_confidence) || 0.35,
@@ -94,7 +103,12 @@ export async function updateDiscoveryBotSettings(
     discoveryPaused: patch.discoveryPaused ?? current.discoveryPaused,
     monitoringPaused: patch.monitoringPaused ?? current.monitoringPaused,
     dailyJobLimit: Math.min(500, Math.max(1, Math.trunc(patch.dailyJobLimit ?? current.dailyJobLimit))),
+    dailyMonitoringLimit: Math.min(
+      500,
+      Math.max(1, Math.trunc(patch.dailyMonitoringLimit ?? current.dailyMonitoringLimit)),
+    ),
     maxBatchSize: Math.min(500, Math.max(1, Math.trunc(patch.maxBatchSize ?? current.maxBatchSize))),
+    autoPublishEnabled: patch.autoPublishEnabled ?? current.autoPublishEnabled,
     autoPublishMinConfidence: Math.min(
       1,
       Math.max(0.5, Number(patch.autoPublishMinConfidence ?? current.autoPublishMinConfidence)),
@@ -124,48 +138,101 @@ export async function updateDiscoveryBotSettings(
     updatedAt: now,
   };
 
-  await db
-    .prepare(
-      `INSERT INTO discovery_bot_settings (
-        id, global_paused, discovery_paused, monitoring_paused,
-        daily_job_limit, max_batch_size, auto_publish_min_confidence,
-        auto_publish_min_sources, review_min_confidence, closure_confirm_threshold,
-        monitoring_default_days, ai_extraction_enabled, ai_daily_budget_calls,
-        updated_by, updated_at
-      ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        global_paused = excluded.global_paused,
-        discovery_paused = excluded.discovery_paused,
-        monitoring_paused = excluded.monitoring_paused,
-        daily_job_limit = excluded.daily_job_limit,
-        max_batch_size = excluded.max_batch_size,
-        auto_publish_min_confidence = excluded.auto_publish_min_confidence,
-        auto_publish_min_sources = excluded.auto_publish_min_sources,
-        review_min_confidence = excluded.review_min_confidence,
-        closure_confirm_threshold = excluded.closure_confirm_threshold,
-        monitoring_default_days = excluded.monitoring_default_days,
-        ai_extraction_enabled = excluded.ai_extraction_enabled,
-        ai_daily_budget_calls = excluded.ai_daily_budget_calls,
-        updated_by = excluded.updated_by,
-        updated_at = excluded.updated_at`,
-    )
-    .bind(
-      next.globalPaused ? 1 : 0,
-      next.discoveryPaused ? 1 : 0,
-      next.monitoringPaused ? 1 : 0,
-      next.dailyJobLimit,
-      next.maxBatchSize,
-      next.autoPublishMinConfidence,
-      next.autoPublishMinSources,
-      next.reviewMinConfidence,
-      next.closureConfirmThreshold,
-      next.monitoringDefaultDays,
-      next.aiExtractionEnabled ? 1 : 0,
-      next.aiDailyBudgetCalls,
-      next.updatedBy,
-      next.updatedAt,
-    )
-    .run();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO discovery_bot_settings (
+          id, global_paused, discovery_paused, monitoring_paused,
+          daily_job_limit, daily_monitoring_limit, max_batch_size,
+          auto_publish_enabled, auto_publish_min_confidence,
+          auto_publish_min_sources, review_min_confidence, closure_confirm_threshold,
+          monitoring_default_days, ai_extraction_enabled, ai_daily_budget_calls,
+          updated_by, updated_at
+        ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          global_paused = excluded.global_paused,
+          discovery_paused = excluded.discovery_paused,
+          monitoring_paused = excluded.monitoring_paused,
+          daily_job_limit = excluded.daily_job_limit,
+          daily_monitoring_limit = excluded.daily_monitoring_limit,
+          max_batch_size = excluded.max_batch_size,
+          auto_publish_enabled = excluded.auto_publish_enabled,
+          auto_publish_min_confidence = excluded.auto_publish_min_confidence,
+          auto_publish_min_sources = excluded.auto_publish_min_sources,
+          review_min_confidence = excluded.review_min_confidence,
+          closure_confirm_threshold = excluded.closure_confirm_threshold,
+          monitoring_default_days = excluded.monitoring_default_days,
+          ai_extraction_enabled = excluded.ai_extraction_enabled,
+          ai_daily_budget_calls = excluded.ai_daily_budget_calls,
+          updated_by = excluded.updated_by,
+          updated_at = excluded.updated_at`,
+      )
+      .bind(
+        next.globalPaused ? 1 : 0,
+        next.discoveryPaused ? 1 : 0,
+        next.monitoringPaused ? 1 : 0,
+        next.dailyJobLimit,
+        next.dailyMonitoringLimit,
+        next.maxBatchSize,
+        next.autoPublishEnabled ? 1 : 0,
+        next.autoPublishMinConfidence,
+        next.autoPublishMinSources,
+        next.reviewMinConfidence,
+        next.closureConfirmThreshold,
+        next.monitoringDefaultDays,
+        next.aiExtractionEnabled ? 1 : 0,
+        next.aiDailyBudgetCalls,
+        next.updatedBy,
+        next.updatedAt,
+      )
+      .run();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (!/no such column/i.test(msg)) throw err;
+    // Fallback for pre-0006 schemas lacking auto_publish_enabled / daily_monitoring_limit
+    await db
+      .prepare(
+        `INSERT INTO discovery_bot_settings (
+          id, global_paused, discovery_paused, monitoring_paused,
+          daily_job_limit, max_batch_size, auto_publish_min_confidence,
+          auto_publish_min_sources, review_min_confidence, closure_confirm_threshold,
+          monitoring_default_days, ai_extraction_enabled, ai_daily_budget_calls,
+          updated_by, updated_at
+        ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          global_paused = excluded.global_paused,
+          discovery_paused = excluded.discovery_paused,
+          monitoring_paused = excluded.monitoring_paused,
+          daily_job_limit = excluded.daily_job_limit,
+          max_batch_size = excluded.max_batch_size,
+          auto_publish_min_confidence = excluded.auto_publish_min_confidence,
+          auto_publish_min_sources = excluded.auto_publish_min_sources,
+          review_min_confidence = excluded.review_min_confidence,
+          closure_confirm_threshold = excluded.closure_confirm_threshold,
+          monitoring_default_days = excluded.monitoring_default_days,
+          ai_extraction_enabled = excluded.ai_extraction_enabled,
+          ai_daily_budget_calls = excluded.ai_daily_budget_calls,
+          updated_by = excluded.updated_by,
+          updated_at = excluded.updated_at`,
+      )
+      .bind(
+        next.globalPaused ? 1 : 0,
+        next.discoveryPaused ? 1 : 0,
+        next.monitoringPaused ? 1 : 0,
+        next.dailyJobLimit,
+        next.maxBatchSize,
+        next.autoPublishMinConfidence,
+        next.autoPublishMinSources,
+        next.reviewMinConfidence,
+        next.closureConfirmThreshold,
+        next.monitoringDefaultDays,
+        next.aiExtractionEnabled ? 1 : 0,
+        next.aiDailyBudgetCalls,
+        next.updatedBy,
+        next.updatedAt,
+      )
+      .run();
+  }
 
   return next;
 }

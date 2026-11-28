@@ -11,6 +11,7 @@ export * from './verification';
 export * from './coverageEngine';
 export * from './botSettingsService';
 export * from './monitoring';
+export * from './rateLimiter';
 export * from './adminDiscoveryService';
 export * from './sources/types';
 export * from './sources/osmMapping';

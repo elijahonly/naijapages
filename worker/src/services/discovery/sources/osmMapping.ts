@@ -647,15 +647,19 @@ function extractCoordinates(
     el.bounds.minlon !== undefined &&
     el.bounds.maxlon !== undefined
   ) {
-    lat = (Number(el.bounds.minlat) + Number(el.bounds.maxlat)) / 2;
-    lon = (Number(el.bounds.minlon) + Number(el.bounds.maxlon)) / 2;
+    lat = Number(((Number(el.bounds.minlat) + Number(el.bounds.maxlat)) / 2).toFixed(7));
+    lon = Number(((Number(el.bounds.minlon) + Number(el.bounds.maxlon)) / 2).toFixed(7));
   } else if (Array.isArray(el.geometry) && el.geometry.length > 0) {
     const validPts = el.geometry.filter(
       (p) => typeof p?.lat === 'number' && typeof p?.lon === 'number',
     );
     if (validPts.length > 0) {
-      lat = validPts.reduce((acc, p) => acc + Number(p.lat), 0) / validPts.length;
-      lon = validPts.reduce((acc, p) => acc + Number(p.lon), 0) / validPts.length;
+      lat = Number(
+        (validPts.reduce((acc, p) => acc + Number(p.lat), 0) / validPts.length).toFixed(7),
+      );
+      lon = Number(
+        (validPts.reduce((acc, p) => acc + Number(p.lon), 0) / validPts.length).toFixed(7),
+      );
     }
   }
 

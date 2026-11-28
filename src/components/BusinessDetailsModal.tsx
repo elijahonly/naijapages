@@ -39,7 +39,7 @@ import { useAuth } from '../context/AuthContext';
 import { useModal } from '../hooks/useModal';
 import { addReview, deleteReview, fetchReviews, ValidationError } from '../services/content';
 import { friendlyError, logError } from '../lib/errors';
-import { ratingSummary } from '../lib/format';
+import { formatBusinessLocationLine, formatStateLabel, ratingSummary } from '../lib/format';
 import type { ReportTarget } from './ReportModal';
 
 interface BusinessDetailsModalProps {
@@ -84,6 +84,8 @@ const BusinessDetails: React.FC<BusinessDetailsModalProps & { business: Business
   const [submittedReview, setSubmittedReview] = useState(false);
   const [reviewSaving, setReviewSaving] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
+  const [confirmDeleteReviewId, setConfirmDeleteReviewId] = useState<string | null>(null);
+  const [deletingReviewId, setDeletingReviewId] = useState<string | null>(null);
 
   const isOwnListing = !!currentUser && business.ownerId === currentUser.uid;
   const alreadyReviewed = !!currentUser && reviews.some((r) => r.authorId === currentUser.uid);
@@ -111,7 +113,9 @@ const BusinessDetails: React.FC<BusinessDetailsModalProps & { business: Business
 
   const whatsappUrl = business.whatsapp
     ? formatWhatsAppUrl(business.whatsapp, business.name)
-    : (business.phone ? formatWhatsAppUrl(business.phone, business.name) : null);
+    : business.originType !== 'bot_discovered' && business.phone
+      ? formatWhatsAppUrl(business.phone, business.name)
+      : null;
 
   const directionsUrl = business.googleMapUrl || getGoogleMapsDirectionsUrl(business.address, business.name, business.state);
   const embedUrl = getGoogleMapsEmbedUrl(business.address, business.name, business.state);
@@ -137,12 +141,16 @@ const BusinessDetails: React.FC<BusinessDetailsModalProps & { business: Business
   };
 
   const handleDeleteReview = async (review: BusinessReview) => {
-    if (!window.confirm('Delete this review?')) return;
+    setDeletingReviewId(review.id);
+    setReviewError(null);
     try {
       await deleteReview(review.id);
+      setConfirmDeleteReviewId(null);
       await loadReviews();
     } catch (err) {
       setReviewError(friendlyError(err, 'We could not delete that review.'));
+    } finally {
+      setDeletingReviewId(null);
     }
   };
 
@@ -228,7 +236,7 @@ const BusinessDetails: React.FC<BusinessDetailsModalProps & { business: Business
 
               <p className="flex items-center gap-1.5 text-xs sm:text-sm text-emerald-100/90 mt-1 font-medium">
                 <MapPin className="w-4 h-4 text-emerald-300 shrink-0" />
-                <span>{business.address}, {business.lga ? `${business.lga}, ` : ''}{business.state} State</span>
+                <span>{formatBusinessLocationLine(business.address, business.lga, business.state)}</span>
               </p>
 
               {business.landmark && (
@@ -511,7 +519,7 @@ const BusinessDetails: React.FC<BusinessDetailsModalProps & { business: Business
                     Regional Jurisdiction
                   </h4>
                   <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                    {business.lga ? `${business.lga} Local Government Area` : 'Central District'}, {business.state} State
+                    {business.lga ? `${business.lga} Local Government Area, ` : ''}{formatStateLabel(business.state)}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Federal Republic of Nigeria
@@ -799,13 +807,34 @@ const BusinessDetails: React.FC<BusinessDetailsModalProps & { business: Business
                             </button>
                           )}
                           {currentUser && (rev.authorId === currentUser.uid || isAdmin) && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteReview(rev)}
-                              className="text-[10px] font-semibold text-slate-400 hover:text-rose-600 flex items-center gap-1 cursor-pointer"
-                            >
-                              <Trash2 className="w-3 h-3" /> Delete
-                            </button>
+                            confirmDeleteReviewId === rev.id ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={deletingReviewId === rev.id}
+                                  onClick={() => handleDeleteReview(rev)}
+                                  className="text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-60 px-2 py-0.5 rounded cursor-pointer"
+                                >
+                                  {deletingReviewId === rev.id ? 'Deleting…' : 'Confirm'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingReviewId === rev.id}
+                                  onClick={() => setConfirmDeleteReviewId(null)}
+                                  className="text-[10px] font-semibold text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteReviewId(rev.id)}
+                                className="text-[10px] font-semibold text-slate-400 hover:text-rose-600 flex items-center gap-1 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" /> Delete
+                              </button>
+                            )
                           )}
                         </div>
                       </div>

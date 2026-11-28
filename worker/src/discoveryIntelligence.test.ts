@@ -27,14 +27,18 @@ import {
   extractStructuredFieldsFromText,
   getNationalCoverageSummary,
   handleDiscoveryQueueBatch,
+  handleDiscoveryScheduled,
+  ingestDiscoveredCandidates,
   isSourceCircuitOpen,
   NIGERIA_GEOGRAPHY,
   normalizeNigerianPhone,
-  officialWebsiteSourceAdapter,
+  OSM_ATTRIBUTION,
+  websiteStructuredSourceAdapter,
   probeBusinessWebsite,
   recordCoverageCellScan,
   recordSourceCircuitFailure,
   registryFeedSourceAdapter,
+  safeExternalFetch,
   sanitizeUntrustedSourceText,
   selectNextUnderservedCells,
   updateDiscoveryBotSettings,
@@ -55,6 +59,10 @@ const MIGRATION_SQLS = [
   fs.readFileSync(path.resolve(process.cwd(), 'worker/migrations/0004_business_discovery.sql'), 'utf8'),
   fs.readFileSync(
     path.resolve(process.cwd(), 'worker/migrations/0005_discovery_intelligence_monitoring.sql'),
+    'utf8',
+  ),
+  fs.readFileSync(
+    path.resolve(process.cwd(), 'worker/migrations/0006_discovery_production_hardening.sql'),
     'utf8',
   ),
 ];
@@ -161,10 +169,10 @@ test('normalizes authentic Nigerian phone numbers, rejects synthetic runs, block
 
   // SSRF protection
   assert.equal(validateSafeExternalFetchUrl('https://clinic.example.ng/about'), 'https://clinic.example.ng/about');
-  assert.throws(() => validateSafeExternalFetchUrl('http://127.0.0.1:8787/internal'), /Blocked/i);
-  assert.throws(() => validateSafeExternalFetchUrl('http://169.254.169.254/latest/meta-data'), /Blocked/i);
-  assert.throws(() => validateSafeExternalFetchUrl('http://10.0.0.12/admin'), /Blocked/i);
-  assert.throws(() => validateSafeExternalFetchUrl('http://localhost/secret'), /Blocked/i);
+  assert.throws(() => validateSafeExternalFetchUrl('http://127.0.0.1:8787/internal'), /Blocked|prohibited/i);
+  assert.throws(() => validateSafeExternalFetchUrl('http://169.254.169.254/latest/meta-data'), /Blocked|prohibited/i);
+  assert.throws(() => validateSafeExternalFetchUrl('http://10.0.0.12/admin'), /Blocked|prohibited/i);
+  assert.throws(() => validateSafeExternalFetchUrl('http://localhost/secret'), /Blocked|prohibited/i);
   assert.throws(() => validateSafeExternalFetchUrl('ftp://example.com/file'), /http/i);
 
   // Sanitization strips scripts and prompt-injection payloads
@@ -181,7 +189,7 @@ test('normalizes authentic Nigerian phone numbers, rejects synthetic runs, block
   );
   assert.equal(extracted.relocationNoticeDetected, true);
   assert.equal(extracted.closureNoticeDetected, false);
-  assert.equal(extracted.phones[0], '+2348093219876');
+  assert.equal(extracted.phones[0], '+234 809 321 9876');
   assert.equal(extracted.emails[0], 'hello@lagosclinic.ng');
 });
 
@@ -227,6 +235,7 @@ test('same business from 3 independent sources reaches high confidence & auto-pu
     hasCategory: true,
     hasState: true,
     hasLocationOrContact: true,
+    autoPublishEnabled: true,
   });
   assert.equal(pubDecision.allowAutoPublish, true);
   assert.equal(pubDecision.lifecycleStatus, 'published');
@@ -472,13 +481,13 @@ test('website JSON-LD and authorised registry feed connectors parse authentic re
   const mockWebsiteFetch: typeof fetch = async () =>
     new Response(htmlFixture, { status: 200, headers: { 'content-type': 'text/html' } });
 
-  const webQuery = officialWebsiteSourceAdapter.validateQuery({
+  const webQuery = websiteStructuredSourceAdapter.validateQuery({
     country: 'Nigeria',
     state: 'Kaduna',
     lga: 'Zaria',
     endpointUrl: 'https://zariaclinic.ng',
   });
-  const webBatch = await officialWebsiteSourceAdapter.discover(
+  const webBatch = await websiteStructuredSourceAdapter.discover(
     webQuery,
     {} as Bindings,
     { fetchImpl: mockWebsiteFetch, now: 1760000000000 },
@@ -599,8 +608,16 @@ test('D1 integration covers 37-state coverage priority, circuit breaker, public 
       correlationId: 'corr_pause',
     });
     const pauseRes = await handleDiscoveryQueueBatch(pausedBatch.batch, ctx.env, undefined, { now });
-    assert.equal(pauseRes.results[0].outcome, 'skipped_disabled');
-    assert.equal(pausedBatch.retried(), true);
+    assert.equal(pauseRes.results[0].outcome, 'paused_deferred');
+    assert.equal(pausedBatch.acked(), true, 'Paused job must ack without burning Cloudflare DLQ retries');
+    assert.equal(pausedBatch.retried(), false);
+    const pausedJobRow = await ctx.env.DB.prepare(
+      `SELECT status, dispatch_status FROM discovery_jobs WHERE id = ?`,
+    )
+      .bind(pausedJob.id)
+      .first<{ status: string; dispatch_status: string }>();
+    assert.equal(pausedJobRow?.status, 'queued');
+    assert.equal(pausedJobRow?.dispatch_status, 'paused_deferred');
     await updateDiscoveryBotSettings(ctx.env.DB, { globalPaused: false }, 'admin@naijapages.ng', now + 100);
 
     // 4. Coverage engine prioritizes underserved states & enforces scan cooldowns
@@ -638,7 +655,7 @@ test('D1 integration covers 37-state coverage priority, circuit breaker, public 
         ) VALUES (
           'disc_pub_1', 'openstreetmap_overpass', 'node/101', 'Kano Heritage Pharmacy', 'kano heritage pharmacy',
           'Healthcare', 'Kano', 'Kano Municipal', '10 Zoo Road, Kano', '+2348031122334', 'https://kanoheritage.ng',
-          11.98, 8.53, 0.88, 'corroborated', 'approved', 'published', 'listing_verified',
+          11.98, 8.53, 0.88, 'source_corroborated', 'approved', 'published', 'listing_verified',
           '© OpenStreetMap contributors', 'https://www.openstreetmap.org/copyright',
           ?, ?, ?, ?
         )`,
@@ -736,6 +753,281 @@ test('D1 integration covers 37-state coverage priority, circuit breaker, public 
       execCtx,
     );
     assert.equal(unauthRes.status, 401);
+  } finally {
+    await ctx.dispose();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 7. Critical Review Regression Tests: Redirect Hardening, Ingestion Review Queue,
+//    Admin URL Validation, Directory Filters/Sorting & Scheduler Geography
+// ---------------------------------------------------------------------------
+
+test('safeExternalFetch blocks unsafe redirects, encoded loopback/private IPs, credentials, and oversized bodies', async () => {
+  const blockedUrls = [
+    'https://user:pass@example.com/feed.json',
+    'http://[::ffff:127.0.0.1]/admin',
+    'http://[::ffff:169.254.169.254]/latest',
+    'http://[0:0:0:0:0:0:0:1]/',
+    'http://2130706433/',
+    'http://0x7f000001/',
+    'http://100.64.0.5/',
+    'http://224.0.0.1/',
+  ];
+  for (const url of blockedUrls) {
+    assert.throws(
+      () => validateSafeExternalFetchUrl(url),
+      /private|local|loopback|metadata|credential|reserved|unsafe|numeric/i,
+      `Expected ${url} to be blocked`,
+    );
+  }
+
+  // Redirect from public host -> cloud metadata endpoint MUST be rejected before following
+  const redirectFetch: typeof fetch = async () =>
+    new Response(null, {
+      status: 302,
+      headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+    });
+
+  await assert.rejects(
+    () =>
+      safeExternalFetch('https://public-site.example.ng/start', {
+        fetchImpl: redirectFetch,
+        maxRedirects: 3,
+      }),
+    /private|metadata|link-local/i,
+  );
+
+  // Oversized body is bounded cleanly via streaming cap
+  const bigBody = 'A'.repeat(2048);
+  const capped = await safeExternalFetch('https://public-site.example.ng/page', {
+    fetchImpl: async () => new Response(bigBody, { status: 200 }),
+    maxBytes: 256,
+  });
+  assert.equal(capped.truncated, true);
+  assert.ok(capped.bodyText.length <= 256);
+});
+
+test('critical review D1 regressions: ingestion populates review queue + attribution, directory filters/sorts accurately, admin validates URL edits, and scheduler attaches state/LGA/bbox', async () => {
+  const ctx = await setupFullD1Env();
+  const now = 1760100000000;
+
+  try {
+    await ensureDefaultDiscoverySources(ctx.env.DB, now);
+    await ctx.env.DB.prepare(
+      `UPDATE discovery_sources SET permission_status = 'approved', enabled = 1 WHERE id = 'openstreetmap_overpass'`,
+    ).run();
+
+    // Seed an existing user + approved reviewed member business in Lagos
+    await ctx.env.DB.batch([
+      ctx.env.DB.prepare(
+        `INSERT INTO user (id, name, email, email_verified, role, created_at, updated_at)
+         VALUES ('usr_rev_1', 'Amina Bello', 'amina@example.ng', 1, 'user', ?, ?)`,
+      ).bind(now, now),
+      ctx.env.DB.prepare(
+        `INSERT INTO businesses (
+          id, owner_id, owner_name, name, category, state, lga, address,
+          phone, whatsapp, google_map_url, rating, reviews_count, is_verified, status, created_at, updated_at
+        ) VALUES (
+          'biz_reviewed_1', 'usr_rev_1', 'Amina Bello', 'Victoria Island Dental Clinic', 'Health',
+          'Lagos', 'Eti-Osa', '14 Adeola Odeku Street, Victoria Island',
+          '+234 803 777 8899', '+234 803 777 8899', 'https://maps.google.com/?q=Victoria+Island+Dental',
+          4.8, 12, 1, 'approved', ?, ?
+        )`,
+      ).bind(now - 5000, now - 5000),
+    ]);
+
+    // 1. Ingest one unique business and one duplicate of the existing Lagos dental clinic
+    const summary = await ingestDiscoveredCandidates(ctx.env.DB, {
+      attribution: OSM_ATTRIBUTION,
+      retrievedAt: now,
+      candidates: [
+        {
+          sourceRecordId: 'node/9001',
+          sourceRecordType: 'node',
+          sourceUrl: 'https://www.openstreetmap.org/node/9001',
+          name: 'Victoria Island Dental Clinic Ltd',
+          normalizedName: 'victoria island dental clinic',
+          category: 'Health',
+          subcategory: 'dentist',
+          country: 'Nigeria',
+          state: 'Lagos',
+          lga: 'Eti-Osa',
+          city: 'Lagos',
+          address: '14 Adeola Odeku Street, Victoria Island',
+          phone: '0803 777 8899',
+          secondaryPhone: null,
+          email: null,
+          website: 'https://vidental.example.ng',
+          latitude: 6.4281,
+          longitude: 3.4219,
+          openingHours: 'Mo-Fr 09:00-17:00',
+          description: null,
+          rawSourceData: { type: 'node', id: 9001, tags: { name: 'Victoria Island Dental Clinic Ltd' } },
+          normalizedData: { name: 'Victoria Island Dental Clinic Ltd' },
+          identityHash: 'hash_9001',
+          confidenceScore: 0.85,
+          sourceTimestamp: now,
+          evidence: [
+            {
+              evidenceType: 'source_record',
+              fieldName: 'name',
+              evidenceValue: 'Victoria Island Dental Clinic Ltd',
+              sourceUrl: 'https://www.openstreetmap.org/node/9001',
+              sourceRecordId: 'node/9001',
+              confidence: 0.85,
+            },
+          ],
+        },
+        {
+          sourceRecordId: 'node/9002',
+          sourceRecordType: 'node',
+          sourceUrl: 'https://www.openstreetmap.org/node/9002',
+          name: 'Calabar Marina Books',
+          normalizedName: 'calabar marina books',
+          category: 'Retail',
+          subcategory: 'books',
+          country: 'Nigeria',
+          state: 'Cross River',
+          lga: 'Calabar Municipal',
+          city: 'Calabar',
+          address: '8 Marina Road, Calabar',
+          phone: '+234 802 123 4567',
+          secondaryPhone: null,
+          email: null,
+          website: null,
+          latitude: 4.961,
+          longitude: 8.316,
+          openingHours: null,
+          description: null,
+          rawSourceData: { type: 'node', id: 9002, tags: { name: 'Calabar Marina Books' } },
+          normalizedData: { name: 'Calabar Marina Books' },
+          identityHash: 'hash_9002',
+          confidenceScore: 0.72,
+          sourceTimestamp: now,
+          evidence: [],
+        },
+      ],
+    });
+
+    assert.equal(summary.acceptedCount, 2);
+    assert.equal(summary.queuedForReviewCount, 2);
+    assert.equal(summary.possibleDuplicateCount, 1);
+
+    // Attribution + normalized_phone + lifecycle_status populated on ingested rows
+    const dupDiscRow = await ctx.env.DB.prepare(
+      `SELECT id, attribution_text, source_licence_url, normalized_phone, canonical_domain, lifecycle_status
+       FROM discovered_businesses WHERE source_record_id = 'node/9001'`,
+    ).first<{
+      id: string;
+      attribution_text: string;
+      source_licence_url: string;
+      normalized_phone: string;
+      canonical_domain: string;
+      lifecycle_status: string;
+    }>();
+    assert.equal(dupDiscRow?.attribution_text, '© OpenStreetMap contributors');
+    assert.equal(dupDiscRow?.source_licence_url, 'https://www.openstreetmap.org/copyright');
+    assert.equal(dupDiscRow?.normalized_phone, '+2348037778899');
+    assert.equal(dupDiscRow?.canonical_domain, 'vidental.example.ng');
+    assert.equal(dupDiscRow?.lifecycle_status, 'pending_admin_review');
+
+    // bot_review_queue has a possible_duplicate item pointing to biz_reviewed_1
+    const dupReview = await ctx.env.DB.prepare(
+      `SELECT id, review_reason, suggested_action, duplicate_candidates_json
+       FROM bot_review_queue WHERE discovered_business_id = ?`,
+    )
+      .bind(dupDiscRow!.id)
+      .first<{
+        id: string;
+        review_reason: string;
+        suggested_action: string;
+        duplicate_candidates_json: string;
+      }>();
+    assert.equal(dupReview?.review_reason, 'possible_duplicate');
+    assert.equal(dupReview?.suggested_action, 'merge_duplicate');
+    const parsedDups = JSON.parse(dupReview!.duplicate_candidates_json) as Array<{ candidateId: string }>;
+    assert.ok(parsedDups.some((d) => d.candidateId === 'biz_reviewed_1'));
+
+    // 2. Admin candidate edit MUST reject unsafe javascript: website URLs
+    await assert.rejects(
+      () =>
+        decideAdminReviewQueueItem(
+          ctx.env.DB,
+          { id: 'admin_1', email: 'admin@naijapages.ng', name: 'Admin', role: 'admin', emailVerified: true },
+          dupReview!.id,
+          { action: 'edit_candidate', edits: { website: 'javascript:alert(1)' } },
+        ),
+      /valid http:\/\/ or https:\/\/ URL/i,
+    );
+
+    // 3. Approve Calabar Marina Books -> verify whatsappOnly excludes it & rating sort ranks reviewed business first
+    const uniqueReview = await ctx.env.DB.prepare(
+      `SELECT id FROM bot_review_queue
+       WHERE discovered_business_id = (SELECT id FROM discovered_businesses WHERE source_record_id = 'node/9002')`,
+    ).first<{ id: string }>();
+    assert.ok(uniqueReview?.id);
+
+    await decideAdminReviewQueueItem(
+      ctx.env.DB,
+      { id: 'admin_1', email: 'admin@naijapages.ng', name: 'Admin', role: 'admin', emailVerified: true },
+      uniqueReview!.id,
+      { action: 'approve_publish', note: 'Verified via review queue' },
+    );
+
+    const whatsappFiltered = await listBusinesses(ctx.env.DB, { whatsappOnly: true });
+    assert.ok(whatsappFiltered.items.some((b) => b.id === 'biz_reviewed_1'));
+    assert.ok(
+      !whatsappFiltered.items.some((b) => b.name === 'Calabar Marina Books'),
+      'Bot-discovered listing without confirmed WhatsApp must not match whatsappOnly filter',
+    );
+
+    const defaultSorted = await listBusinesses(ctx.env.DB, { sort: 'rating' });
+    assert.equal(
+      defaultSorted.items[0].id,
+      'biz_reviewed_1',
+      'Reviewed & verified member listing must rank ahead of 0-review discovered listings',
+    );
+
+    // 4. Scheduler attaches an underserved Nigerian state, LGA, and pilot bounding box
+    const sentMessages: DiscoveryQueueMessage[] = [];
+    const schedEnv: Bindings = {
+      ...ctx.env,
+      DISCOVERY_ENABLED: 'true',
+      DISCOVERY_SCHEDULER_ENABLED: 'true',
+      DISCOVERY_QUEUE: {
+        async send(body: DiscoveryQueueMessage) {
+          sentMessages.push(body);
+        },
+        async sendBatch(items: Iterable<{ body: DiscoveryQueueMessage }>) {
+          for (const item of items) sentMessages.push(item.body);
+        },
+      } as unknown as Bindings['DISCOVERY_QUEUE'],
+    };
+
+    const schedSummary = await handleDiscoveryScheduled(
+      { cron: '0 1 * * *', scheduledTime: now },
+      schedEnv,
+      undefined,
+      { now },
+    );
+    assert.equal(schedSummary.executed, true);
+    assert.equal(schedSummary.createdJobIds.length, 1);
+
+    const scheduledJob = await ctx.env.DB.prepare(
+      `SELECT state, lga, geographic_filter_json FROM discovery_jobs WHERE id = ?`,
+    )
+      .bind(schedSummary.createdJobIds[0])
+      .first<{ state: string | null; lga: string | null; geographic_filter_json: string | null }>();
+    assert.ok(scheduledJob?.state, 'Scheduled discovery job must target a specific Nigerian state');
+    assert.ok(scheduledJob?.lga, 'Scheduled discovery job must target a specific LGA');
+    const parsedGeo = JSON.parse(scheduledJob!.geographic_filter_json || '{}') as {
+      bbox?: { south: number; west: number; north: number; east: number };
+    };
+    assert.ok(
+      parsedGeo.bbox && Number.isFinite(parsedGeo.bbox.south) && Number.isFinite(parsedGeo.bbox.north),
+      'Scheduled discovery job must include a valid pilot bounding box',
+    );
   } finally {
     await ctx.dispose();
   }

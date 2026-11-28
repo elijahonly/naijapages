@@ -564,7 +564,9 @@ export interface DiscoveryBotSettingsRow {
   globalPaused: boolean;
   discoveryPaused: boolean;
   monitoringPaused: boolean;
+  autoPublishEnabled: boolean;
   dailyJobLimit: number;
+  dailyMonitoringLimit: number;
   maxBatchSize: number;
   autoPublishMinConfidence: number;
   autoPublishMinSources: number;
@@ -588,16 +590,44 @@ export interface DiscoveryOverviewPayload {
     duplicateCandidates: number;
     potentiallyOutdated: number;
     confirmedClosures: number;
+    discoveryJobsTotal?: number;
+    discoveryJobsQueued?: number;
     discoveryJobsRunning: number;
     failedJobs: number;
     completedJobs: number;
+    totalJobs?: number;
+    pendingJobs?: number;
+    partiallyCompletedJobs?: number;
+    retriedJobs?: number;
+    undispatchedJobs?: number;
+    pausedDeferredJobs?: number;
+    averageProcessingMs?: number;
+    totalEvidenceRecords?: number;
+    businessesMonitored?: number;
+    monitoringChecksDue?: number;
+    relocationAlerts?: number;
+    cellsInCooldown?: number;
   };
-  sources: DiscoverySourceRow[];
+  sources: Array<
+    DiscoverySourceRow & {
+      requestsInCurrentMinute?: number;
+      remainingInCurrentMinute?: number;
+      activeInFlight?: number;
+    }
+  >;
   coverage: {
     totalStates: number;
     statesCovered: number;
     totalLgasTracked: number;
+    canonicalTotalLgas?: number;
+    boundaryAvailableLgas?: number;
+    boundaryUnavailableLgas?: number;
     lgasCovered: number;
+    datasetMetadata?: {
+      datasetVersion: string;
+      boundaryCoverageMode: string;
+      limitationNote: string;
+    };
     byState: StateCoverageRow[];
     byCategory: CategoryCoverageRow[];
   };
@@ -793,6 +823,20 @@ export const retryDiscoveryJobAdmin = async (jobId: string) => {
     body: {},
   });
   notifyAll();
+};
+
+export const recoverDiscoveryJobsAdmin = async () => {
+  const res = await apiFetch<{
+    staleRecoveredCount: number;
+    staleFailedCount: number;
+    outboxDispatchedCount: number;
+    outboxFailedCount: number;
+  }>('/api/v1/admin/discovery/jobs/recover', {
+    method: 'POST',
+    body: {},
+  });
+  notifyAll();
+  return res;
 };
 
 export const fetchDiscoveryMonitoring = async (limit = 60): Promise<DiscoveryMonitoringRow[]> =>

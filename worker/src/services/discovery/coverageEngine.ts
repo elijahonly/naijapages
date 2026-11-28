@@ -9,12 +9,44 @@
  */
 import type { BoundingBox } from './sources/types';
 
+export interface NigeriaCoverageDatasetMetadata {
+  version: string;
+  updatedAt: string;
+  source: string;
+  licence: string;
+  totalStates: number;
+  canonicalTotalLgas: number;
+  boundaryCoverageMode: 'capital_pilot_bbox_only';
+  limitations: string;
+}
+
+/**
+ * Explicit dataset provenance & honesty metadata.
+ * Only verified capital/commercial-hub pilot bounding boxes (<= 0.2° x 0.2°) are
+ * supplied for automated Overpass bounding-box queries. Other LGAs are tracked
+ * by name and explicitly marked `boundary_unavailable` rather than fabricating
+ * polygons or falsely scanning the capital box on their behalf.
+ */
+export const NIGERIA_COVERAGE_DATASET_META: NigeriaCoverageDatasetMetadata = {
+  version: '2026.1-pilot-capital-bboxes',
+  updatedAt: '2026-11-21',
+  source: 'NaijaPages curated Nigerian state/capital reference (36 states + FCT)',
+  licence: 'Internal curated reference metadata (no external proprietary boundaries)',
+  totalStates: 37,
+  canonicalTotalLgas: 774,
+  boundaryCoverageMode: 'capital_pilot_bbox_only',
+  limitations:
+    'Verified bounding boxes exist for 1 primary pilot LGA per state/FCT (37 verified pilot cells). Remaining LGAs are marked boundary_unavailable until official INEC/OSGoF/OSM admin-level-6 polygons are imported and reviewed.',
+};
+
 export interface NigeriaStateCoverageRef {
   name: string;
   capital: string;
   zone: 'NW' | 'NE' | 'NC' | 'SW' | 'SE' | 'SS';
   /** Representative capital/hub pilot bounding box (strictly <= 0.2° x 0.2°). */
   pilotBbox: BoundingBox;
+  /** Primary LGA covered by `pilotBbox` (defaults to `lgas[0]`). */
+  pilotLga?: string;
   lgas: readonly string[];
 }
 
@@ -91,7 +123,10 @@ export interface StateCoverageMetric {
   state: string;
   capital: string;
   zone: string;
+  pilotLga: string;
   totalLgasTracked: number;
+  boundaryAvailableLgas: number;
+  boundaryUnavailableLgas: number;
   lgasWithListings: number;
   memberListings: number;
   discoveredCandidates: number;
@@ -113,8 +148,10 @@ export interface CoveragePriorityCell {
   state: string;
   lga: string;
   category: string;
+  boundaryStatus: 'capital_pilot_bbox' | 'boundary_unavailable';
   pilotBbox: BoundingBox;
   existingCount: number;
+  scanCount: number;
   lastScannedAt: number | null;
   priorityScore: number;
 }
@@ -133,26 +170,34 @@ export function getNigeriaStateRef(stateName: string): NigeriaStateCoverageRef |
 /**
  * Pure priority formula: underserved states/LGAs with zero listings & never scanned
  * receive the highest priority score so the bot naturally expands nationwide instead
- * of hammering Lagos/Abuja repeatedly.
+ * of hammering Lagos/Abuja repeatedly. Repeated scans and recent failures reduce priority.
  */
 export function computeCoveragePriorityScore(params: {
   existingCount: number;
   lastScannedAt: number | null;
+  scanCount?: number;
+  recentFailureCount?: number;
   now: number;
 }): number {
-  const scarcityScore = 100 / (1 + params.existingCount);
+  const scarcityScore = 100 / (1 + Math.max(0, params.existingCount));
   const stalenessBonus =
     params.lastScannedAt === null
       ? 50
-      : Math.min(40, Math.floor((params.now - params.lastScannedAt) / (86_400_000 * 3)));
-  return Number((scarcityScore + stalenessBonus).toFixed(2));
+      : Math.min(40, Math.floor(Math.max(0, params.now - params.lastScannedAt) / (86_400_000 * 3)));
+  const scanPenalty = Math.min(30, Math.max(0, params.scanCount ?? 0) * 4);
+  const failurePenalty = Math.min(40, Math.max(0, params.recentFailureCount ?? 0) * 12);
+  return Number(Math.max(1, scarcityScore + stalenessBonus - scanPenalty - failurePenalty).toFixed(2));
 }
 
 export async function getNationalCoverageSummary(db: D1Database): Promise<{
   totalStates: number;
   statesCovered: number;
   totalLgasTracked: number;
+  canonicalTotalLgas: number;
+  boundaryAvailableLgas: number;
+  boundaryUnavailableLgas: number;
   lgasCovered: number;
+  datasetMetadata: NigeriaCoverageDatasetMetadata;
   byState: StateCoverageMetric[];
   byCategory: CategoryCoverageMetric[];
 }> {
@@ -215,6 +260,7 @@ export async function getNationalCoverageSummary(db: D1Database): Promise<{
 
   let statesCovered = 0;
   let totalLgasTracked = 0;
+  let boundaryAvailableLgas = 0;
   let lgasCovered = 0;
 
   const byState: StateCoverageMetric[] = NIGERIA_GEOGRAPHY.map((ref) => {
@@ -224,8 +270,12 @@ export async function getNationalCoverageSummary(db: D1Database): Promise<{
     const totalAuthenticListings = memberListings + disc.published;
     const stateLgaSet = coveredLgasByState.get(key);
     const lgasWithListings = stateLgaSet ? stateLgaSet.size : 0;
+    const pilotLga = ref.pilotLga ?? ref.lgas[0] ?? ref.capital;
+    const availableCount = 1; // Only the verified capital/hub pilotBbox has a verified bounding box
+    const unavailableCount = Math.max(0, ref.lgas.length - availableCount);
 
     totalLgasTracked += ref.lgas.length;
+    boundaryAvailableLgas += availableCount;
     lgasCovered += lgasWithListings;
     if (totalAuthenticListings > 0 || disc.discovered > 0) statesCovered += 1;
 
@@ -233,7 +283,10 @@ export async function getNationalCoverageSummary(db: D1Database): Promise<{
       state: ref.name,
       capital: ref.capital,
       zone: ref.zone,
+      pilotLga,
       totalLgasTracked: ref.lgas.length,
+      boundaryAvailableLgas: availableCount,
+      boundaryUnavailableLgas: unavailableCount,
       lgasWithListings,
       memberListings,
       discoveredCandidates: disc.discovered,
@@ -280,7 +333,14 @@ export async function getNationalCoverageSummary(db: D1Database): Promise<{
     totalStates: NIGERIA_GEOGRAPHY.length,
     statesCovered,
     totalLgasTracked,
+    canonicalTotalLgas: NIGERIA_COVERAGE_DATASET_META.canonicalTotalLgas,
+    boundaryAvailableLgas,
+    boundaryUnavailableLgas: Math.max(
+      0,
+      NIGERIA_COVERAGE_DATASET_META.canonicalTotalLgas - boundaryAvailableLgas,
+    ),
     lgasCovered,
+    datasetMetadata: NIGERIA_COVERAGE_DATASET_META,
     byState,
     byCategory,
   };
@@ -302,12 +362,13 @@ export async function selectNextUnderservedCells(
   const limit = Math.min(25, Math.max(1, options.limit ?? 3));
   const now = options.now ?? Date.now();
   const categories = options.categories ?? ['All'];
+  const failureWindowCutoff = now - 7 * 86_400_000;
 
-  const [coverageSummary, scannedCellsRes] = await Promise.all([
+  const [coverageSummary, scannedCellsRes, recentFailuresRes] = await Promise.all([
     getNationalCoverageSummary(db),
     db
       .prepare(
-        `SELECT state, lga, category, discovered_count, last_scanned_at, next_scan_after
+        `SELECT state, lga, category, discovered_count, scan_count, last_scanned_at, next_scan_after
          FROM discovery_coverage_cells
          WHERE source_id = ?`,
       )
@@ -317,29 +378,55 @@ export async function selectNextUnderservedCells(
         lga: string;
         category: string;
         discovered_count: number;
+        scan_count: number;
         last_scanned_at: number | null;
         next_scan_after: number | null;
       }>(),
+    db
+      .prepare(
+        `SELECT state, lga, COALESCE(category, 'All') AS category, COUNT(*) AS fail_cnt
+         FROM discovery_jobs
+         WHERE source_id = ? AND status = 'failed' AND updated_at >= ?
+         GROUP BY state, lga, COALESCE(category, 'All')`,
+      )
+      .bind(sourceId, failureWindowCutoff)
+      .all<{
+        state: string | null;
+        lga: string | null;
+        category: string;
+        fail_cnt: number;
+      }>()
+      .catch(() => ({ results: [] as Array<{ state: string | null; lga: string | null; category: string; fail_cnt: number }> })),
   ]);
 
   const scannedMap = new Map<
     string,
-    { discoveredCount: number; lastScannedAt: number | null; nextScanAfter: number | null }
+    { discoveredCount: number; scanCount: number; lastScannedAt: number | null; nextScanAfter: number | null }
   >();
   for (const row of scannedCellsRes.results ?? []) {
     scannedMap.set(`${row.state.toLowerCase()}|${row.lga.toLowerCase()}|${row.category.toLowerCase()}`, {
       discoveredCount: Number(row.discovered_count) || 0,
+      scanCount: Number(row.scan_count) || 0,
       lastScannedAt: row.last_scanned_at,
       nextScanAfter: row.next_scan_after,
     });
+  }
+
+  const failureMap = new Map<string, number>();
+  for (const row of recentFailuresRes.results ?? []) {
+    if (!row.state || !row.lga) continue;
+    failureMap.set(
+      `${row.state.toLowerCase()}|${row.lga.toLowerCase()}|${row.category.toLowerCase()}`,
+      Number(row.fail_cnt) || 0,
+    );
   }
 
   const candidates: CoveragePriorityCell[] = [];
   for (const stateMetric of coverageSummary.byState) {
     const ref = getNigeriaStateRef(stateMetric.state);
     if (!ref) continue;
-    // Pick primary LGA (capital/first LGA) per state for bounded pilot sweeps
-    const lga = ref.lgas[0] ?? ref.capital;
+    // Only schedule the verified capital/hub pilot LGA — never apply a capital bbox to unverified LGAs.
+    const lga = ref.pilotLga ?? ref.lgas[0] ?? ref.capital;
     for (const cat of categories) {
       const cellKey = `${ref.name.toLowerCase()}|${lga.toLowerCase()}|${cat.toLowerCase()}`;
       const prev = scannedMap.get(cellKey);
@@ -347,17 +434,23 @@ export async function selectNextUnderservedCells(
         continue; // Respect cooldown window to prevent quota waste
       }
       const existingCount = stateMetric.totalAuthenticListings + (prev?.discoveredCount ?? 0);
+      const scanCount = prev?.scanCount ?? 0;
+      const recentFailureCount = failureMap.get(cellKey) ?? 0;
       candidates.push({
         sourceId,
         state: ref.name,
         lga,
         category: cat,
+        boundaryStatus: 'capital_pilot_bbox',
         pilotBbox: ref.pilotBbox,
         existingCount,
+        scanCount,
         lastScannedAt: prev?.lastScannedAt ?? null,
         priorityScore: computeCoveragePriorityScore({
           existingCount,
           lastScannedAt: prev?.lastScannedAt ?? null,
+          scanCount,
+          recentFailureCount,
           now,
         }),
       });

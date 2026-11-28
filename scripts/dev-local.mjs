@@ -6,10 +6,10 @@
  * Vite's `/api/*` proxy never encounters `ECONNREFUSED 127.0.0.1:8787`.
  */
 import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import process from 'node:process';
-import { existsSync } from 'node:fs';
 
 const ROOT = process.cwd();
 const BIN_DIR = path.join(ROOT, 'node_modules', '.bin');
@@ -37,10 +37,19 @@ function isPortListening(host, port) {
   });
 }
 
-async function waitForPort(host, port, timeoutMs) {
+async function waitForWorkerReady(host, port, timeoutMs, hasExited) {
   const deadline = Date.now() + timeoutMs;
+  const healthUrl = `http://${host}:${port}/api/health`;
   while (Date.now() < deadline) {
-    if (await isPortListening(host, port)) return true;
+    if (hasExited()) return false;
+    if (await isPortListening(host, port)) {
+      try {
+        const res = await fetch(healthUrl, { signal: AbortSignal.timeout(800) });
+        if (res.ok) return true;
+      } catch {
+        // Worker TCP socket accepted but HTTP router is still warming up
+      }
+    }
     await new Promise((r) => setTimeout(r, 250));
   }
   return false;
@@ -78,10 +87,22 @@ function shutdown(exitCode = 0) {
 process.on('SIGINT', () => shutdown(0));
 process.on('SIGTERM', () => shutdown(0));
 
+function ensureAssetsDirectory() {
+  // wrangler.toml declares `assets = { directory = "./dist" }`.
+  // In fresh environments (before `vite build`), `dist/` does not exist yet and
+  // `wrangler dev` exits immediately with code 1 unless the directory is present.
+  const distDir = path.join(ROOT, 'dist');
+  if (!existsSync(distDir)) {
+    mkdirSync(distDir, { recursive: true });
+  }
+}
+
 async function main() {
   const workerAlreadyUp = await isPortListening(WORKER_HOST, WORKER_PORT);
 
   if (!workerAlreadyUp) {
+    ensureAssetsDirectory();
+
     // Apply local D1 migrations idempotently so all auth & directory tables exist.
     const migrate = spawnSync(
       WRANGLER_BIN,
@@ -96,34 +117,55 @@ async function main() {
       console.warn('[dev-local] Warning: local D1 migration returned non-zero exit code:', migrate.status);
     }
 
-    const worker = spawn(
-      WRANGLER_BIN,
-      [
-        'dev',
-        '--env',
-        'development',
-        '--port',
-        String(WORKER_PORT),
-        '--ip',
-        WORKER_HOST,
-        '--show-interactive-dev-session=false',
-      ],
-      {
-        cwd: ROOT,
-        stdio: ['ignore', 'inherit', 'inherit'],
-        env: { ...process.env, CI: 'true' },
-      },
-    );
-    children.push(worker);
+    let workerExited = false;
+    let workerRestarts = 0;
+    const MAX_WORKER_RESTARTS = 3;
 
-    worker.on('exit', (code) => {
-      if (!shuttingDown) {
-        console.error(`[dev-local] Wrangler dev exited unexpectedly (code=${code ?? 'null'}).`);
-      }
-    });
+    const spawnWorker = () => {
+      ensureAssetsDirectory();
+      workerExited = false;
+      const worker = spawn(
+        WRANGLER_BIN,
+        [
+          'dev',
+          '--env',
+          'development',
+          '--port',
+          String(WORKER_PORT),
+          '--ip',
+          WORKER_HOST,
+          '--show-interactive-dev-session=false',
+        ],
+        {
+          cwd: ROOT,
+          stdio: ['ignore', 'inherit', 'inherit'],
+          env: { ...process.env, CI: 'true' },
+        },
+      );
+      children.push(worker);
 
-    // Wait briefly for the Worker to accept connections so initial requests succeed immediately.
-    const ready = await waitForPort(WORKER_HOST, WORKER_PORT, 12000);
+      worker.on('exit', (code) => {
+        workerExited = true;
+        if (!shuttingDown) {
+          console.error(`[dev-local] Wrangler dev exited unexpectedly (code=${code ?? 'null'}).`);
+          if (workerRestarts < MAX_WORKER_RESTARTS) {
+            workerRestarts += 1;
+            const delayMs = workerRestarts * 1500;
+            console.warn(
+              `[dev-local] Restarting local Worker (attempt ${workerRestarts}/${MAX_WORKER_RESTARTS}) in ${delayMs}ms...`,
+            );
+            setTimeout(() => {
+              if (!shuttingDown) spawnWorker();
+            }, delayMs).unref();
+          }
+        }
+      });
+    };
+
+    spawnWorker();
+
+    // Wait for the Worker HTTP server to answer /api/health so initial proxied requests succeed.
+    const ready = await waitForWorkerReady(WORKER_HOST, WORKER_PORT, 20000, () => workerExited);
     if (!ready) {
       console.warn('[dev-local] Worker is still starting up on 127.0.0.1:8787; starting Vite now.');
     }

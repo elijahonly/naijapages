@@ -19,6 +19,7 @@
 import { validateDiscoveryUrl } from '../../../lib/discoveryValidation';
 import type { Bindings } from '../../../types';
 import { classifyDiscoveryError, DiscoveryJobError } from '../errors';
+import { validateSafeExternalFetchUrl } from '../normalization';
 import {
   normalizeOsmElement,
   validateOsmQueryRequest,
@@ -83,6 +84,7 @@ export function resolveOsmEndpoint(
       required: true,
       httpsOnly: false,
     })!;
+    validated = validateSafeExternalFetchUrl(validated);
   } catch (err) {
     throw new DiscoveryJobError(
       err instanceof Error ? err.message : 'Invalid OSM_OVERPASS_URL.',
@@ -355,10 +357,11 @@ export class OsmDiscoverySourceAdapter implements DiscoverySourceAdapter {
     const start = Date.now();
     let endpoint: string;
     try {
-      endpoint = resolveOsmEndpoint(env);
+      endpoint = resolveOsmEndpoint(env, opts.probeUrl);
     } catch (err) {
       return {
         ok: false,
+        configured: false,
         sourceId: this.id,
         endpoint: null,
         latencyMs: Date.now() - start,
@@ -376,6 +379,7 @@ export class OsmDiscoverySourceAdapter implements DiscoverySourceAdapter {
     try {
       const res = await fetchFn(statusUrl, {
         method: 'GET',
+        redirect: 'manual',
         headers: {
           'User-Agent': userAgent,
           Accept: 'text/plain, application/json',
@@ -384,6 +388,7 @@ export class OsmDiscoverySourceAdapter implements DiscoverySourceAdapter {
       });
       return {
         ok: res.ok,
+        configured: true,
         sourceId: this.id,
         endpoint: statusUrl,
         statusCode: res.status,
@@ -393,6 +398,7 @@ export class OsmDiscoverySourceAdapter implements DiscoverySourceAdapter {
     } catch (err) {
       return {
         ok: false,
+        configured: true,
         sourceId: this.id,
         endpoint: statusUrl,
         latencyMs: Date.now() - start,
@@ -466,6 +472,7 @@ export class OsmDiscoverySourceAdapter implements DiscoverySourceAdapter {
       try {
         const response = await fetchFn(endpoint, {
           method: 'POST',
+          redirect: 'manual',
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
             Accept: 'application/json',
@@ -474,6 +481,16 @@ export class OsmDiscoverySourceAdapter implements DiscoverySourceAdapter {
           body: `data=${encodeURIComponent(overpassQl)}`,
           signal: controller.signal,
         });
+
+        if (response.status >= 300 && response.status < 400) {
+          throw new DiscoveryJobError(
+            `Overpass endpoint returned an unexpected redirect (HTTP ${response.status}); redirects are blocked for security.`,
+            {
+              kind: 'permanent',
+              code: 'OSM_REDIRECT_BLOCKED',
+            },
+          );
+        }
 
         if (!response.ok) {
           const retryAfter = parseRetryAfterHeader(response.headers.get('retry-after'), now);

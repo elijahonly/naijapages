@@ -323,6 +323,7 @@ export const discoverySources = sqliteTable(
     consecutiveFailures: integer('consecutive_failures').notNull().default(0),
     circuitOpenUntil: integer('circuit_open_until'),
     updateFrequency: text('update_frequency').default('daily'),
+    datasetFamily: text('dataset_family'),
     lastSuccessfulSync: integer('last_successful_sync'),
     lastFailedSync: integer('last_failed_sync'),
     lastError: text('last_error'),
@@ -361,6 +362,12 @@ export const discoveryJobs = sqliteTable(
     duplicateCount: integer('duplicate_count').notNull().default(0),
     errorCount: integer('error_count').notNull().default(0),
     errorMessage: text('error_message'),
+    dispatchStatus: text('dispatch_status').notNull().default('pending_dispatch'),
+    dispatchAttempts: integer('dispatch_attempts').notNull().default(0),
+    lastDispatchedAt: integer('last_dispatched_at'),
+    dispatchError: text('dispatch_error'),
+    nextDispatchAfter: integer('next_dispatch_after'),
+    monitoringRecordId: text('monitoring_record_id'),
     createdAt: integer('created_at').notNull(),
     startedAt: integer('started_at'),
     completedAt: integer('completed_at'),
@@ -374,6 +381,13 @@ export const discoveryJobs = sqliteTable(
     index('idx_discovery_jobs_status_created').on(table.status, table.createdAt),
     index('idx_discovery_jobs_source_status').on(table.sourceId, table.status, table.createdAt),
     index('idx_discovery_jobs_geo_category').on(table.state, table.lga, table.category),
+    index('idx_discovery_jobs_dispatch').on(
+      table.dispatchStatus,
+      table.status,
+      table.nextDispatchAfter,
+      table.createdAt,
+    ),
+    index('idx_discovery_jobs_monitoring_record').on(table.monitoringRecordId, table.status),
   ],
 );
 
@@ -520,11 +534,18 @@ export const businessMonitoring = sqliteTable(
     closureSignalsJson: text('closure_signals_json').notNull().default('[]'),
     lastKnownStatus: text('last_known_status').notNull().default('active'),
     monitoringNotes: text('monitoring_notes'),
+    checkInProgressUntil: integer('check_in_progress_until'),
+    lastDispatchJobId: text('last_dispatch_job_id'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
   (table) => [
     index('idx_business_monitoring_due').on(table.healthStatus, table.nextCheckAt),
+    index('idx_business_monitoring_due_lock').on(
+      table.healthStatus,
+      table.nextCheckAt,
+      table.checkInProgressUntil,
+    ),
   ],
 );
 
@@ -622,7 +643,9 @@ export const discoveryBotSettings = sqliteTable('discovery_bot_settings', {
   discoveryPaused: integer('discovery_paused', { mode: 'boolean' }).notNull().default(false),
   monitoringPaused: integer('monitoring_paused', { mode: 'boolean' }).notNull().default(false),
   dailyJobLimit: integer('daily_job_limit').notNull().default(25),
+  dailyMonitoringLimit: integer('daily_monitoring_limit').notNull().default(50),
   maxBatchSize: integer('max_batch_size').notNull().default(50),
+  autoPublishEnabled: integer('auto_publish_enabled', { mode: 'boolean' }).notNull().default(false),
   autoPublishMinConfidence: real('auto_publish_min_confidence').notNull().default(0.85),
   autoPublishMinSources: integer('auto_publish_min_sources').notNull().default(2),
   reviewMinConfidence: real('review_min_confidence').notNull().default(0.35),
@@ -631,6 +654,51 @@ export const discoveryBotSettings = sqliteTable('discovery_bot_settings', {
   aiExtractionEnabled: integer('ai_extraction_enabled', { mode: 'boolean' }).notNull().default(false),
   aiDailyBudgetCalls: integer('ai_daily_budget_calls').notNull().default(50),
   updatedBy: text('updated_by'),
+  updatedAt: integer('updated_at').notNull(),
+});
+
+export const businessIdentityLinks = sqliteTable(
+  'business_identity_links',
+  {
+    id: text('id').primaryKey(),
+    canonicalGroupId: text('canonical_group_id').notNull(),
+    discoveredBusinessId: text('discovered_business_id')
+      .notNull()
+      .references(() => discoveredBusinesses.id, { onDelete: 'cascade' }),
+    matchedDiscoveredBusinessId: text('matched_discovered_business_id').references(
+      () => discoveredBusinesses.id,
+      { onDelete: 'cascade' },
+    ),
+    matchedBusinessId: text('matched_business_id').references(() => businesses.id, {
+      onDelete: 'cascade',
+    }),
+    decision: text('decision').notNull(),
+    matchScore: real('match_score').notNull().default(0),
+    matchedSignalsJson: text('matched_signals_json').notNull().default('[]'),
+    conflictsJson: text('conflicts_json').notNull().default('[]'),
+    reason: text('reason'),
+    resolutionStatus: text('resolution_status').notNull().default('open'),
+    resolvedBy: text('resolved_by'),
+    resolvedAt: integer('resolved_at'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (table) => [
+    index('idx_identity_links_group').on(table.canonicalGroupId, table.resolutionStatus),
+    index('idx_identity_links_discovered').on(table.discoveredBusinessId, table.decision),
+    index('idx_identity_links_matched_discovered').on(table.matchedDiscoveredBusinessId),
+    index('idx_identity_links_matched_business').on(table.matchedBusinessId),
+  ],
+);
+
+export const discoverySourceRateLimits = sqliteTable('discovery_source_rate_limits', {
+  sourceId: text('source_id')
+    .primaryKey()
+    .references(() => discoverySources.id, { onDelete: 'cascade' }),
+  windowStartMs: integer('window_start_ms').notNull(),
+  requestCount: integer('request_count').notNull().default(0),
+  activeInFlight: integer('active_in_flight').notNull().default(0),
+  lastRequestAt: integer('last_request_at'),
   updatedAt: integer('updated_at').notNull(),
 });
 
@@ -663,6 +731,8 @@ export const schema = {
   botReviewQueue,
   discoveryCoverageCells,
   discoveryBotSettings,
+  businessIdentityLinks,
+  discoverySourceRateLimits,
 };
 
 export function createDb(d1: D1Database) {

@@ -9,8 +9,16 @@ import { DISCOVERY_CONFIG_DEFAULTS } from './config';
 import { DiscoveryJobError, sanitizeDiscoveryErrorMessage } from './errors';
 import { buildDiscoveryQueueMessage } from './messages';
 
+export type DiscoveryJobDispatchStatus =
+  | 'pending_dispatch'
+  | 'dispatched'
+  | 'dispatch_failed'
+  | 'paused_deferred'
+  | 'acknowledged';
+
 export interface DiscoveryJobCounters {
   discoveredCount: number;
+  processedCount?: number;
   acceptedCount: number;
   rejectedCount: number;
   duplicateCount: number;
@@ -33,11 +41,18 @@ export interface DiscoveryJobRecord {
   idempotencyKey: string | null;
   attempts: number;
   discoveredCount: number;
+  processedCount: number;
   acceptedCount: number;
   rejectedCount: number;
   duplicateCount: number;
   errorCount: number;
   errorMessage: string | null;
+  dispatchStatus: DiscoveryJobDispatchStatus;
+  dispatchAttempts: number;
+  lastDispatchedAt: number | null;
+  dispatchError: string | null;
+  nextDispatchAfter: number | null;
+  monitoringRecordId: string | null;
   createdAt: number;
   startedAt: number | null;
   completedAt: number | null;
@@ -60,15 +75,27 @@ interface RawDiscoveryJobRow {
   idempotency_key: string | null;
   attempts: number;
   discovered_count: number;
+  processed_count?: number | null;
   accepted_count: number;
   rejected_count: number;
   duplicate_count: number;
   error_count: number;
   error_message: string | null;
+  dispatch_status?: string | null;
+  dispatch_attempts?: number | null;
+  last_dispatched_at?: number | null;
+  dispatch_error?: string | null;
+  next_dispatch_after?: number | null;
+  monitoring_record_id?: string | null;
   created_at: number;
   started_at: number | null;
   completed_at: number | null;
   updated_at: number;
+}
+
+function isMissingJobSchemaColumn(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /no such (column|table)|has no column named/i.test(msg);
 }
 
 function mapJobRow(row: RawDiscoveryJobRow): DiscoveryJobRecord {
@@ -88,11 +115,24 @@ function mapJobRow(row: RawDiscoveryJobRow): DiscoveryJobRecord {
     idempotencyKey: row.idempotency_key,
     attempts: Number(row.attempts) || 0,
     discoveredCount: Number(row.discovered_count) || 0,
+    processedCount: Number(row.processed_count ?? 0) || 0,
     acceptedCount: Number(row.accepted_count) || 0,
     rejectedCount: Number(row.rejected_count) || 0,
     duplicateCount: Number(row.duplicate_count) || 0,
     errorCount: Number(row.error_count) || 0,
     errorMessage: row.error_message,
+    dispatchStatus: (row.dispatch_status as DiscoveryJobDispatchStatus) || 'pending_dispatch',
+    dispatchAttempts: Number(row.dispatch_attempts ?? 0) || 0,
+    lastDispatchedAt:
+      row.last_dispatched_at === undefined || row.last_dispatched_at === null
+        ? null
+        : Number(row.last_dispatched_at),
+    dispatchError: row.dispatch_error ?? null,
+    nextDispatchAfter:
+      row.next_dispatch_after === undefined || row.next_dispatch_after === null
+        ? null
+        : Number(row.next_dispatch_after),
+    monitoringRecordId: row.monitoring_record_id ?? null,
     createdAt: Number(row.created_at),
     startedAt: row.started_at === null ? null : Number(row.started_at),
     completedAt: row.completed_at === null ? null : Number(row.completed_at),
@@ -111,6 +151,7 @@ export interface CreateDiscoveryJobInput {
   category?: string | null;
   geographicFilter?: Record<string, unknown>;
   searchParameters?: Record<string, unknown>;
+  monitoringRecordId?: string | null;
   priority?: number;
   idempotencyKey?: string | null;
   requireApprovedSource?: boolean;
@@ -189,33 +230,67 @@ export async function createDiscoveryJob(
     }
   }
 
-  const insertRes = await db
-    .prepare(
-      `INSERT OR IGNORE INTO discovery_jobs (
-        id, source_id, job_type, country, state, lga, town, category,
-        geographic_filter_json, search_parameters_json,
-        status, priority, idempotency_key, attempts,
-        discovered_count, accepted_count, rejected_count, duplicate_count, error_count,
-        error_message, created_at, started_at, completed_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 0, 0, 0, 0, 0, 0, NULL, ?, NULL, NULL, ?)`,
-    )
-    .bind(
-      validated.id,
-      validated.sourceId,
-      validated.jobType,
-      validated.country,
-      validated.state,
-      validated.lga,
-      validated.town,
-      validated.category,
-      validated.geographicFilterJson,
-      validated.searchParametersJson,
-      validated.priority,
-      validated.idempotencyKey,
-      now,
-      now,
-    )
-    .run();
+  let insertRes: D1Result;
+  try {
+    insertRes = await db
+      .prepare(
+        `INSERT OR IGNORE INTO discovery_jobs (
+          id, source_id, job_type, country, state, lga, town, category,
+          geographic_filter_json, search_parameters_json,
+          status, priority, idempotency_key, attempts,
+          discovered_count, accepted_count, rejected_count, duplicate_count, error_count,
+          error_message, dispatch_status, dispatch_attempts, monitoring_record_id,
+          created_at, started_at, completed_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 0, 0, 0, 0, 0, 0, NULL, 'pending_dispatch', 0, ?, ?, NULL, NULL, ?)`,
+      )
+      .bind(
+        validated.id,
+        validated.sourceId,
+        validated.jobType,
+        validated.country,
+        validated.state,
+        validated.lga,
+        validated.town,
+        validated.category,
+        validated.geographicFilterJson,
+        validated.searchParametersJson,
+        validated.priority,
+        validated.idempotencyKey,
+        input.monitoringRecordId ?? null,
+        now,
+        now,
+      )
+      .run();
+  } catch (err) {
+    if (!isMissingJobSchemaColumn(err)) throw err;
+    insertRes = await db
+      .prepare(
+        `INSERT OR IGNORE INTO discovery_jobs (
+          id, source_id, job_type, country, state, lga, town, category,
+          geographic_filter_json, search_parameters_json,
+          status, priority, idempotency_key, attempts,
+          discovered_count, accepted_count, rejected_count, duplicate_count, error_count,
+          error_message, created_at, started_at, completed_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 0, 0, 0, 0, 0, 0, NULL, ?, NULL, NULL, ?)`,
+      )
+      .bind(
+        validated.id,
+        validated.sourceId,
+        validated.jobType,
+        validated.country,
+        validated.state,
+        validated.lga,
+        validated.town,
+        validated.category,
+        validated.geographicFilterJson,
+        validated.searchParametersJson,
+        validated.priority,
+        validated.idempotencyKey,
+        now,
+        now,
+      )
+      .run();
+  }
 
   const changes = Number(insertRes.meta?.changes ?? 0);
   if (changes === 0 && validated.idempotencyKey) {
@@ -362,35 +437,80 @@ export async function completeDiscoveryJob(
   const nextStatus: DiscoveryJobStatus = opts.partial ? 'partially_completed' : 'completed';
   const note = opts.note ? sanitizeDiscoveryErrorMessage(opts.note) : null;
 
-  const res = await db
-    .prepare(
-      `UPDATE discovery_jobs
-       SET status = ?,
-           discovered_count = ?,
-           accepted_count = ?,
-           rejected_count = ?,
-           duplicate_count = ?,
-           error_count = ?,
-           error_message = ?,
-           completed_at = CASE WHEN started_at IS NOT NULL AND ? < started_at THEN started_at ELSE ? END,
-           updated_at = ?
-       WHERE id = ?
-         AND status = 'running'`,
-    )
-    .bind(
-      nextStatus,
-      sanitizeCounter(counters.discoveredCount),
-      sanitizeCounter(counters.acceptedCount),
-      sanitizeCounter(counters.rejectedCount),
-      sanitizeCounter(counters.duplicateCount),
-      sanitizeCounter(counters.errorCount),
-      note,
-      now,
-      now,
-      now,
-      jobId,
-    )
-    .run();
+  const discoveredVal = sanitizeCounter(counters.discoveredCount);
+  const processedVal = sanitizeCounter(counters.processedCount ?? counters.discoveredCount);
+  const acceptedVal = sanitizeCounter(counters.acceptedCount);
+  const rejectedVal = sanitizeCounter(counters.rejectedCount);
+  const duplicateVal = sanitizeCounter(counters.duplicateCount);
+  const errorVal = sanitizeCounter(counters.errorCount);
+
+  let res: D1Result;
+  try {
+    res = await db
+      .prepare(
+        `UPDATE discovery_jobs
+         SET status = ?,
+             discovered_count = ?,
+             processed_count = ?,
+             accepted_count = ?,
+             rejected_count = ?,
+             duplicate_count = ?,
+             error_count = ?,
+             error_message = ?,
+             dispatch_status = 'acknowledged',
+             dispatch_error = NULL,
+             completed_at = CASE WHEN started_at IS NOT NULL AND ? < started_at THEN started_at ELSE ? END,
+             updated_at = ?
+         WHERE id = ?
+           AND status = 'running'`,
+      )
+      .bind(
+        nextStatus,
+        discoveredVal,
+        processedVal,
+        acceptedVal,
+        rejectedVal,
+        duplicateVal,
+        errorVal,
+        note,
+        now,
+        now,
+        now,
+        jobId,
+      )
+      .run();
+  } catch (err) {
+    if (!isMissingJobSchemaColumn(err)) throw err;
+    res = await db
+      .prepare(
+        `UPDATE discovery_jobs
+         SET status = ?,
+             discovered_count = ?,
+             accepted_count = ?,
+             rejected_count = ?,
+             duplicate_count = ?,
+             error_count = ?,
+             error_message = ?,
+             completed_at = CASE WHEN started_at IS NOT NULL AND ? < started_at THEN started_at ELSE ? END,
+             updated_at = ?
+         WHERE id = ?
+           AND status = 'running'`,
+      )
+      .bind(
+        nextStatus,
+        discoveredVal,
+        acceptedVal,
+        rejectedVal,
+        duplicateVal,
+        errorVal,
+        note,
+        now,
+        now,
+        now,
+        jobId,
+      )
+      .run();
+  }
 
   if (Number(res.meta?.changes ?? 0) !== 1) {
     const existing = await getDiscoveryJob(db, jobId);
@@ -533,7 +653,39 @@ export async function cancelDiscoveryJob(
 }
 
 /**
- * Enqueues a compact pointer message onto Cloudflare Queues for a `queued` D1 job.
+ * Marks a queued job as durably deferred while discovery/monitoring is paused,
+ * allowing the queue consumer to ack() the message without burning Cloudflare's
+ * finite queue retry limit into the DLQ. The scheduler or resume flow will
+ * automatically re-dispatch it once unpaused.
+ */
+export async function markJobPausedDeferred(
+  db: D1Database,
+  jobId: string,
+  reason: string,
+  now: number = Date.now(),
+): Promise<void> {
+  const safeReason = sanitizeDiscoveryErrorMessage(reason, 300);
+  try {
+    await db
+      .prepare(
+        `UPDATE discovery_jobs
+         SET dispatch_status = 'paused_deferred',
+             dispatch_error = ?,
+             next_dispatch_after = NULL,
+             updated_at = ?
+         WHERE id = ? AND status = 'queued'`,
+      )
+      .bind(safeReason, now, jobId)
+      .run();
+  } catch (err) {
+    if (!isMissingJobSchemaColumn(err)) throw err;
+  }
+}
+
+/**
+ * Enqueues a compact pointer message onto Cloudflare Queues for a `queued` D1 job,
+ * durably recording dispatch success or failure in D1 so `queue.send` failures never
+ * strand an unrecoverable job behind its idempotency key.
  */
 export async function enqueueDiscoveryJob(
   db: D1Database,
@@ -541,6 +693,7 @@ export async function enqueueDiscoveryJob(
   jobId: string,
   opts: { correlationId?: string; delaySeconds?: number; now?: number } = {},
 ): Promise<DiscoveryQueueMessage> {
+  const now = opts.now ?? Date.now();
   const job = await getDiscoveryJob(db, jobId);
   if (!job) {
     throw new DiscoveryJobError(`Cannot enqueue missing discovery job "${jobId}".`, {
@@ -561,17 +714,57 @@ export async function enqueueDiscoveryJob(
   const message = buildDiscoveryQueueMessage({
     jobId: job.id,
     jobType: job.jobType,
-    enqueuedAt: opts.now ?? Date.now(),
+    enqueuedAt: now,
     correlationId: opts.correlationId,
   });
 
-  if (typeof opts.delaySeconds === 'number' && opts.delaySeconds > 0) {
-    await queue.send(message, { delaySeconds: Math.trunc(opts.delaySeconds) });
-  } else {
-    await queue.send(message);
-  }
+  try {
+    if (typeof opts.delaySeconds === 'number' && opts.delaySeconds > 0) {
+      await queue.send(message, { delaySeconds: Math.trunc(opts.delaySeconds) });
+    } else {
+      await queue.send(message);
+    }
 
-  return message;
+    try {
+      await db
+        .prepare(
+          `UPDATE discovery_jobs
+           SET dispatch_status = 'dispatched',
+               dispatch_attempts = dispatch_attempts + 1,
+               last_dispatched_at = ?,
+               dispatch_error = NULL,
+               next_dispatch_after = NULL,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(now, now, jobId)
+        .run();
+    } catch (colErr) {
+      if (!isMissingJobSchemaColumn(colErr)) throw colErr;
+    }
+
+    return message;
+  } catch (sendErr) {
+    const safeError = sanitizeDiscoveryErrorMessage(sendErr, 300);
+    const backoffMs = Math.min(15 * 60_000, 30_000 * Math.pow(2, Math.min(5, job.dispatchAttempts)));
+    try {
+      await db
+        .prepare(
+          `UPDATE discovery_jobs
+           SET dispatch_status = 'dispatch_failed',
+               dispatch_attempts = dispatch_attempts + 1,
+               dispatch_error = ?,
+               next_dispatch_after = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(safeError, now + backoffMs, now, jobId)
+        .run();
+    } catch (colErr) {
+      if (!isMissingJobSchemaColumn(colErr)) throw colErr;
+    }
+    throw sendErr;
+  }
 }
 
 /**
@@ -749,4 +942,131 @@ export async function countActiveQueuedBacklog(db: D1Database): Promise<number> 
     .prepare(`SELECT COUNT(*) AS count FROM discovery_jobs WHERE status IN ('queued', 'running')`)
     .first<{ count: number }>();
   return Number(row?.count ?? 0);
+}
+
+/**
+ * Counts how many discovery (or monitoring) jobs were already created on the given UTC day.
+ * Enforces a true daily job ceiling across multiple cron invocations and manual runs.
+ */
+export async function countJobsCreatedToday(
+  db: D1Database,
+  utcDateKey: string,
+  opts: { monitoringOnly?: boolean; discoveryOnly?: boolean } = {},
+): Promise<number> {
+  const dayStartMs = Date.parse(`${utcDateKey}T00:00:00.000Z`);
+  if (!Number.isFinite(dayStartMs)) return 0;
+
+  try {
+    if (opts.monitoringOnly) {
+      const row = await db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM discovery_jobs
+           WHERE created_at >= ? AND monitoring_record_id IS NOT NULL`,
+        )
+        .bind(dayStartMs)
+        .first<{ count: number }>();
+      return Number(row?.count ?? 0);
+    }
+    if (opts.discoveryOnly) {
+      const row = await db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM discovery_jobs
+           WHERE created_at >= ? AND monitoring_record_id IS NULL`,
+        )
+        .bind(dayStartMs)
+        .first<{ count: number }>();
+      return Number(row?.count ?? 0);
+    }
+  } catch (err) {
+    if (!isMissingJobSchemaColumn(err)) throw err;
+  }
+
+  const row = await db
+    .prepare(`SELECT COUNT(*) AS count FROM discovery_jobs WHERE created_at >= ?`)
+    .bind(dayStartMs)
+    .first<{ count: number }>();
+  return Number(row?.count ?? 0);
+}
+
+export interface UndispatchedRecoverySummary {
+  recoveredJobIds: string[];
+  failedJobIds: string[];
+  errors: string[];
+}
+
+/**
+ * Durable outbox recovery: finds queued D1 jobs whose queue dispatch never completed
+ * (`pending_dispatch`, `dispatch_failed`) or was deferred while paused (`paused_deferred`),
+ * and re-enqueues them safely without creating duplicate D1 jobs.
+ */
+export async function recoverUndispatchedJobs(
+  db: D1Database,
+  queue: DiscoveryQueueBinding,
+  opts: {
+    limit?: number;
+    includePausedDeferred?: boolean;
+    skipDiscovery?: boolean;
+    skipMonitoring?: boolean;
+    ignoreBackoff?: boolean;
+    correlationPrefix?: string;
+    now?: number;
+  } = {},
+): Promise<UndispatchedRecoverySummary> {
+  const now = opts.now ?? Date.now();
+  const limit = Math.min(100, Math.max(1, Math.trunc(opts.limit ?? 20)));
+  const statuses = opts.includePausedDeferred
+    ? `('pending_dispatch', 'dispatch_failed', 'paused_deferred')`
+    : `('pending_dispatch', 'dispatch_failed')`;
+  const backoffClause = opts.ignoreBackoff
+    ? ''
+    : 'AND (next_dispatch_after IS NULL OR next_dispatch_after <= ?)';
+
+  let rows: Array<{ id: string; monitoring_record_id: string | null }> = [];
+  try {
+    const binds: unknown[] = [];
+    if (!opts.ignoreBackoff) binds.push(now);
+    binds.push(limit);
+
+    const res = await db
+      .prepare(
+        `SELECT id, monitoring_record_id
+         FROM discovery_jobs
+         WHERE status = 'queued'
+           AND dispatch_status IN ${statuses}
+           ${backoffClause}
+         ORDER BY priority ASC, created_at ASC
+         LIMIT ?`,
+      )
+      .bind(...binds)
+      .all<{ id: string; monitoring_record_id: string | null }>();
+    rows = res.results ?? [];
+  } catch (err) {
+    if (isMissingJobSchemaColumn(err)) {
+      return { recoveredJobIds: [], failedJobIds: [], errors: [] };
+    }
+    throw err;
+  }
+
+  const recoveredJobIds: string[] = [];
+  const failedJobIds: string[] = [];
+  const errors: string[] = [];
+
+  for (const row of rows) {
+    const isMonitoring = Boolean(row.monitoring_record_id);
+    if (isMonitoring && opts.skipMonitoring) continue;
+    if (!isMonitoring && opts.skipDiscovery) continue;
+
+    try {
+      await enqueueDiscoveryJob(db, queue, row.id, {
+        correlationId: `${opts.correlationPrefix ?? 'outbox'}:${row.id}`,
+        now,
+      });
+      recoveredJobIds.push(row.id);
+    } catch (err) {
+      failedJobIds.push(row.id);
+      errors.push(`outbox(${row.id}): ${sanitizeDiscoveryErrorMessage(err, 200)}`);
+    }
+  }
+
+  return { recoveredJobIds, failedJobIds, errors };
 }

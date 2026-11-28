@@ -19,6 +19,7 @@ import { classifyDiscoveryError, DiscoveryJobError } from '../errors';
 import {
   extractStructuredFieldsFromText,
   normalizeNigerianPhone,
+  safeExternalFetch,
   validateSafeExternalFetchUrl,
 } from '../normalization';
 import type {
@@ -311,16 +312,55 @@ export class WebsiteStructuredSourceAdapter implements DiscoverySourceAdapter {
   }
 
   async healthCheck(
-    _env: Partial<Bindings>,
-    _opts: DiscoverySourceAdapterOptions = {},
+    env: Partial<Bindings>,
+    opts: DiscoverySourceAdapterOptions = {},
   ): Promise<SourceHealthCheckResult> {
-    return {
-      ok: true,
-      sourceId: this.id,
-      endpoint: null,
-      latencyMs: 0,
-      message: 'Official website structured-data connector ready (per-URL SSRF-guarded fetch).',
-    };
+    const start = Date.now();
+    const probeUrl = (opts.probeUrl ?? '').trim();
+    if (!probeUrl) {
+      return {
+        ok: false,
+        configured: false,
+        sourceId: this.id,
+        endpoint: null,
+        latencyMs: Date.now() - start,
+        message: 'No target business website URL supplied for health probing.',
+      };
+    }
+
+    try {
+      const safeUrl = validateSafeExternalFetchUrl(probeUrl);
+      const res = await safeExternalFetch(safeUrl, {
+        fetchImpl: opts.fetchImpl,
+        headers: {
+          'User-Agent': (env.OSM_USER_AGENT || 'NaijaPagesDiscovery/1.0 (+https://naijapages.ng)').trim(),
+          Accept: 'text/html, application/xhtml+xml',
+        },
+        timeoutMs: 8_000,
+        maxBytes: 16 * 1024,
+        maxRedirects: 2,
+      });
+      return {
+        ok: res.ok,
+        configured: true,
+        sourceId: this.id,
+        endpoint: res.finalUrl,
+        statusCode: res.status,
+        latencyMs: Date.now() - start,
+        message: res.ok
+          ? 'Target business website reachable.'
+          : `Website health probe returned HTTP ${res.status}.`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        configured: true,
+        sourceId: this.id,
+        endpoint: probeUrl,
+        latencyMs: Date.now() - start,
+        message: err instanceof Error ? err.message : 'Website health probe failed.',
+      };
+    }
   }
 
   async discover(
@@ -331,19 +371,17 @@ export class WebsiteStructuredSourceAdapter implements DiscoverySourceAdapter {
     const req = this.validateQuery(rawRequest);
     const targetUrl = req.endpointUrl!;
     const now = opts.now ?? Date.now();
-    const fetchFn = opts.fetchImpl ?? fetch;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
 
     try {
-      const res = await fetchFn(targetUrl, {
-        method: 'GET',
+      const res = await safeExternalFetch(targetUrl, {
+        fetchImpl: opts.fetchImpl,
         headers: {
           'User-Agent': (env.OSM_USER_AGENT || 'NaijaPagesDiscovery/1.0 (+https://naijapages.ng)').trim(),
           Accept: 'text/html, application/xhtml+xml',
         },
-        redirect: 'follow',
-        signal: controller.signal,
+        timeoutMs: 12_000,
+        maxBytes: MAX_WEBSITE_BYTES,
+        maxRedirects: 3,
       });
 
       if (!res.ok) {
@@ -353,22 +391,29 @@ export class WebsiteStructuredSourceAdapter implements DiscoverySourceAdapter {
         });
       }
 
-      const rawHtml = (await res.text()).slice(0, MAX_WEBSITE_BYTES);
-      const candidate = normalizeWebsiteHtmlToCandidate(targetUrl, rawHtml, {
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct && !ct.includes('html') && !ct.includes('xml') && !ct.includes('text/plain')) {
+        throw new DiscoveryJobError(`Website returned non-HTML content-type "${ct}".`, {
+          kind: 'permanent',
+          code: 'WEBSITE_UNEXPECTED_CONTENT_TYPE',
+        });
+      }
+
+      const candidate = normalizeWebsiteHtmlToCandidate(res.finalUrl, res.bodyText, {
         stateHint: req.state,
         lgaHint: req.lga,
       });
 
       return {
         sourceId: this.id,
-        endpoint: targetUrl,
+        endpoint: res.finalUrl,
         retrievedAt: now,
         sourceDataTimestamp: null,
         totalRawElements: 1,
         candidates: candidate ? [candidate] : [],
         rejectedCount: candidate ? 0 : 1,
         rejectionReasons: candidate ? {} : { missing_structured_business_identity: 1 },
-        truncated: false,
+        truncated: res.truncated,
         cached: false,
       };
     } catch (err) {
@@ -381,8 +426,6 @@ export class WebsiteStructuredSourceAdapter implements DiscoverySourceAdapter {
           cause: err,
         },
       );
-    } finally {
-      clearTimeout(timer);
     }
   }
 }

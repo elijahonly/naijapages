@@ -80,6 +80,7 @@ export interface NormalizedDiscoveredCandidate {
 
 export interface SourceHealthCheckResult {
   ok: boolean;
+  configured?: boolean;
   sourceId: string;
   endpoint: string | null;
   statusCode?: number;
@@ -104,6 +105,8 @@ export interface DiscoverySourceAdapterOptions {
   fetchImpl?: typeof fetch;
   now?: number;
   skipCache?: boolean;
+  probeUrl?: string | null;
+  allowedHosts?: readonly string[];
 }
 
 /**

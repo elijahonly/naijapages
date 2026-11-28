@@ -39,6 +39,10 @@ const MIGRATION_SQLS = [
   fs.readFileSync(path.resolve(process.cwd(), 'worker/migrations/0002_phase4_relational_data.sql'), 'utf8'),
   fs.readFileSync(path.resolve(process.cwd(), 'worker/migrations/0003_phase5_r2_media.sql'), 'utf8'),
   fs.readFileSync(path.resolve(process.cwd(), 'worker/migrations/0004_business_discovery.sql'), 'utf8'),
+  fs.readFileSync(
+    path.resolve(process.cwd(), 'worker/migrations/0005_discovery_intelligence_monitoring.sql'),
+    'utf8',
+  ),
 ];
 
 const VICTORIA_ISLAND_BBOX = {
@@ -48,7 +52,7 @@ const VICTORIA_ISLAND_BBOX = {
   east: 3.45,
 };
 
-const FIXTURE_ENDPOINT = 'https://overpass.fixture.local/api/interpreter';
+const FIXTURE_ENDPOINT = 'https://overpass.example.org/api/interpreter';
 
 /** Representative Overpass JSON fixture containing nodes, ways, relations, and rejected non-business items. */
 function buildVictoriaIslandFixture() {
@@ -270,8 +274,14 @@ async function applyMigrations(db: D1Database) {
   for (const sql of MIGRATION_SQLS) {
     const statements = sql
       .split(/;\s*(?:\r?\n|$)/)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0 && !s.startsWith('--'));
+      .map((s) =>
+        s
+          .split('\n')
+          .filter((line) => !line.trimStart().startsWith('--'))
+          .join('\n')
+          .trim(),
+      )
+      .filter((s) => s.length > 0 && !/^PRAGMA/i.test(s));
     for (const stmt of statements) {
       await db.prepare(stmt).run();
     }
@@ -416,7 +426,7 @@ test('OSM element normalization handles nodes, ways, relations, missing fields a
     assert.equal(nodeRes.candidate.address, '14 Adeola Odeku Street, Victoria Island, Lagos');
     assert.equal(nodeRes.candidate.phone, '+234 803 111 2222');
     assert.equal(nodeRes.candidate.secondaryPhone, '+234 809 333 4444');
-    assert.equal(nodeRes.candidate.website, 'https://ekoheritagepharmacy.example.ng');
+    assert.equal(nodeRes.candidate.website, 'https://ekoheritagepharmacy.example.ng/');
     assert.equal(nodeRes.candidate.email, 'care@ekoheritagepharmacy.example.ng');
     assert.equal(nodeRes.candidate.openingHours, 'Mo-Sa 08:00-20:00');
     assert.equal(nodeRes.candidate.brand, 'Eko Heritage');
@@ -707,7 +717,7 @@ test('End-to-end OSM queue execution stores unverified candidates, ODbL evidence
     };
 
     const t1 = Date.UTC(2026, 9, 15, 12, 0, 0);
-    const job1 = await createDiscoveryJob(db, {
+    const { job: job1 } = await createDiscoveryJob(db, {
       sourceId: OSM_SOURCE_ID,
       jobType: 'lga_sweep',
       state: 'Lagos',
@@ -726,7 +736,7 @@ test('End-to-end OSM queue execution stores unverified candidates, ODbL evidence
         headers: { 'Content-Type': 'application/json' },
       });
 
-    const msg1 = createMockMessage(enqueued1.message);
+    const msg1 = createMockMessage(enqueued1);
     const batchRes1 = await handleDiscoveryQueueBatch(createMockBatch([msg1]), env, undefined, {
       now: t1,
       fetchImpl: fetchV1,
@@ -891,14 +901,14 @@ test('End-to-end OSM queue execution stores unverified candidates, ODbL evidence
 
     // 3. Upstream HTTP 429 during queue execution records source failure and schedules retry with Retry-After
     const t3 = t2 + 60_000;
-    const jobRateLimited = await createDiscoveryJob(db, {
+    const { job: jobRateLimited } = await createDiscoveryJob(db, {
       sourceId: OSM_SOURCE_ID,
       jobType: 'refresh',
       geographicFilter: { bbox: VICTORIA_ISLAND_BBOX },
       now: t3,
     });
     const enqueuedRL = await enqueueDiscoveryJob(db, queue, jobRateLimited.id, { now: t3 });
-    const msgRL = createMockMessage(enqueuedRL.message, { attempts: 1 });
+    const msgRL = createMockMessage(enqueuedRL, { attempts: 1 });
 
     const rlBatch = await handleDiscoveryQueueBatch(createMockBatch([msgRL]), env, undefined, {
       now: t3,

@@ -81,10 +81,12 @@ async function fetchPublishedDiscoveredBusinesses(
   limit = 250,
 ): Promise<PublishedDiscoveredBusinessDbRow[]> {
   // Never include discovered rows if caller is filtering by ownerId, non-approved status,
-  // verifiedOnly (bot listings are not owner-verified), or minRating > 0 (bot listings have 0 fabricated ratings).
+  // verifiedOnly (bot listings are not owner-verified), whatsappOnly (bot records have no confirmed WhatsApp),
+  // or minRating > 0 (bot listings have 0 fabricated ratings).
   if (params.ownerId) return [];
   if (params.status && params.status !== 'approved' && params.status !== 'all') return [];
   if (params.verifiedOnly) return [];
+  if (params.whatsappOnly) return [];
   if (typeof params.minRating === 'number' && params.minRating > 0) return [];
 
   const where: string[] = [
@@ -125,10 +127,6 @@ async function fetchPublishedDiscoveredBusinesses(
     if (zoneStates.length === 0) return [];
     where.push(`LOWER(COALESCE(state, '')) IN (${zoneStates.map(() => '?').join(', ')})`);
     binds.push(...zoneStates);
-  }
-
-  if (params.whatsappOnly) {
-    where.push("COALESCE(phone, '') != ''");
   }
 
   if (params.q?.trim()) {
@@ -292,7 +290,7 @@ export async function listBusinesses(
         return 'ORDER BY LOWER(name) ASC';
       case 'rating':
       default:
-        return 'ORDER BY (CASE WHEN reviews_count = 0 THEN 5.1 ELSE rating END) DESC, created_at DESC';
+        return 'ORDER BY (CASE WHEN reviews_count > 0 THEN rating ELSE 0 END) DESC, is_verified DESC, reviews_count DESC, created_at DESC';
     }
   })();
 
@@ -344,9 +342,14 @@ export async function listBusinesses(
         return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
       case 'rating':
       default: {
-        const scoreA = a.reviewsCount === 0 ? 5.1 : a.rating;
-        const scoreB = b.reviewsCount === 0 ? 5.1 : b.rating;
-        return scoreB - scoreA || (b.createdAt ?? 0) - (a.createdAt ?? 0);
+        const scoreA = a.reviewsCount > 0 ? a.rating : 0;
+        const scoreB = b.reviewsCount > 0 ? b.rating : 0;
+        return (
+          scoreB - scoreA ||
+          Number(b.isVerified) - Number(a.isVerified) ||
+          b.reviewsCount - a.reviewsCount ||
+          (b.createdAt ?? 0) - (a.createdAt ?? 0)
+        );
       }
     }
   });

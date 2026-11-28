@@ -9,7 +9,12 @@
  * - Relocation signals update/flag location cleanly instead of treating the business as closed.
  * - Archived records are hidden from public search while permanently preserving audit & evidence history.
  */
-import { extractStructuredFieldsFromText, validateSafeExternalFetchUrl } from './normalization';
+import {
+  extractStructuredFieldsFromText,
+  normalizeNigerianPhone,
+  safeExternalFetch,
+  validateSafeExternalFetchUrl,
+} from './normalization';
 import { recordBusinessChangeHistory } from './botSettingsService';
 
 export type MonitoringHealthStatus =
@@ -74,8 +79,21 @@ export function evaluateMonitoringTransition(
 ): MonitoringTransitionResult {
   const threshold = Math.max(2, options.closureConfirmThreshold ?? 3);
 
-  // 1. Healthy check resets transient failure streaks
+  // 1. Healthy check resets transient failure streaks — NEVER auto-revives archived/confirmed_closed records!
   if (signal.kind === 'check_passed') {
+    if (current.healthStatus === 'archived' || current.healthStatus === 'confirmed_closed') {
+      return {
+        nextHealthStatus: current.healthStatus,
+        nextLifecycleStatus: current.healthStatus === 'archived' ? 'archived' : 'confirmed_closed',
+        nextCheckDelayDays: 90,
+        shouldCreateReviewTask: false,
+        reviewReason: null,
+        suggestedAction: null,
+        closureConfirmed: false,
+        explanation:
+          'Archived/confirmed-closed listing cannot be silently restored by automated checks; explicit admin restoration is required.',
+      };
+    }
     return {
       nextHealthStatus: 'healthy',
       nextLifecycleStatus: 'published',
@@ -116,7 +134,7 @@ export function evaluateMonitoringTransition(
     };
   }
 
-  // 4. Temporary website outage / single unreachable check
+  // 4. Temporary website outage / single unreachable check — outages ALONE never confirm closure!
   if (signal.kind === 'website_unreachable' || signal.kind === 'source_removed') {
     const nextConsecutive = current.consecutiveFailures + 1;
     // First failure ONLY puts listing on watch and schedules a recheck (never closes!)
@@ -147,20 +165,19 @@ export function evaluateMonitoringTransition(
       };
     }
 
-    // Even multiple unreachable pings alone without explicit closure notice escalate to under_investigation
-    if (current.closureSignalCount === 0) {
-      return {
-        nextHealthStatus: 'under_investigation',
-        nextLifecycleStatus: 'under_investigation',
-        nextCheckDelayDays: 7,
-        shouldCreateReviewTask: true,
-        reviewReason: 'suspected_closure',
-        suggestedAction: 'request_verification',
-        closureConfirmed: false,
-        explanation:
-          'Multiple unreachable checks without explicit closure notice; placed under investigation for human verification.',
-      };
-    }
+    // Multiple unreachable checks or source removals ALWAYS stop at under_investigation
+    // and NEVER fall through to automatic closure confirmation without explicit corroborated closure signals.
+    return {
+      nextHealthStatus: 'under_investigation',
+      nextLifecycleStatus: 'under_investigation',
+      nextCheckDelayDays: 7,
+      shouldCreateReviewTask: true,
+      reviewReason: 'suspected_closure',
+      suggestedAction: 'request_verification',
+      closureConfirmed: false,
+      explanation:
+        'Multiple unreachable checks without corroborated closure notice; placed under investigation for human verification.',
+    };
   }
 
   // 5. Explicit closure notice or corroborated closure signal
@@ -209,19 +226,17 @@ export async function probeBusinessWebsite(
   options: { fetchImpl?: typeof fetch; userAgent?: string } = {},
 ): Promise<WebsiteMonitoringProbeResult> {
   const safeUrl = validateSafeExternalFetchUrl(websiteUrl);
-  const fetchFn = options.fetchImpl ?? fetch;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10_000);
 
   try {
-    const res = await fetchFn(safeUrl, {
-      method: 'GET',
+    const res = await safeExternalFetch(safeUrl, {
+      fetchImpl: options.fetchImpl,
       headers: {
         'User-Agent': options.userAgent ?? 'NaijaPagesMonitor/1.0 (+https://naijapages.ng)',
         Accept: 'text/html, text/plain',
       },
-      redirect: 'follow',
-      signal: controller.signal,
+      timeoutMs: 10_000,
+      maxBytes: 256 * 1024,
+      maxRedirects: 3,
     });
 
     if (res.status >= 400) {
@@ -236,8 +251,7 @@ export async function probeBusinessWebsite(
       };
     }
 
-    const html = (await res.text()).slice(0, 256 * 1024);
-    const extracted = extractStructuredFieldsFromText(html);
+    const extracted = extractStructuredFieldsFromText(res.bodyText);
     return {
       reachable: true,
       statusCode: res.status,
@@ -257,8 +271,6 @@ export async function probeBusinessWebsite(
       detectedSignals: ['network_unreachable'],
       errorMessage: err instanceof Error ? err.message : 'Website probe failed.',
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -373,6 +385,33 @@ export async function applyMonitoringSignalToD1(
   const isClosureSignal =
     signal.kind === 'website_closure_notice' || signal.kind === 'corroborated_closure';
 
+  const normalizedSignalKey = `${signal.kind}|${signal.detail.trim().toLowerCase().slice(0, 120)}`;
+  const duplicateClosureSignal =
+    isClosureSignal &&
+    parsedSignals.some(
+      (s) => `${s.kind}|${s.detail.trim().toLowerCase().slice(0, 120)}` === normalizedSignalKey,
+    );
+
+  // If the exact same closure signal was already recorded, do not double-count it toward auto-archive.
+  const effectiveTransition =
+    duplicateClosureSignal && transition.closureConfirmed
+      ? {
+          ...transition,
+          nextHealthStatus: 'under_investigation' as MonitoringHealthStatus,
+          nextLifecycleStatus: 'under_investigation' as const,
+          closureConfirmed: false,
+          shouldCreateReviewTask: true,
+          reviewReason: 'suspected_closure' as const,
+          suggestedAction: 'archive_closed' as const,
+          explanation:
+            'Repeated identical closure signal did not add independent corroboration; kept under investigation.',
+        }
+      : transition;
+
+  const preserveArchivedState =
+    signal.kind === 'check_passed' &&
+    (row.health_status === 'archived' || row.health_status === 'confirmed_closed');
+
   const nextSignals =
     signal.kind === 'check_passed'
       ? parsedSignals
@@ -380,9 +419,19 @@ export async function applyMonitoringSignalToD1(
 
   const nextAttempts = row.verification_attempts + 1;
   const nextFailedChecks = row.failed_checks + (isFailure ? 1 : 0);
-  const nextConsecutiveFailures = signal.kind === 'check_passed' ? 0 : row.consecutive_failures + (isFailure ? 1 : 0);
-  const nextClosureCount = signal.kind === 'check_passed' ? 0 : row.closure_signal_count + (isClosureSignal ? 1 : 0);
-  const nextCheckAt = now + transition.nextCheckDelayDays * 86_400_000;
+  const nextConsecutiveFailures =
+    signal.kind === 'check_passed'
+      ? preserveArchivedState
+        ? row.consecutive_failures
+        : 0
+      : row.consecutive_failures + (isFailure ? 1 : 0);
+  const nextClosureCount =
+    signal.kind === 'check_passed'
+      ? preserveArchivedState
+        ? row.closure_signal_count
+        : 0
+      : row.closure_signal_count + (isClosureSignal && !duplicateClosureSignal ? 1 : 0);
+  const nextCheckAt = now + effectiveTransition.nextCheckDelayDays * 86_400_000;
 
   await db
     .prepare(
@@ -401,7 +450,7 @@ export async function applyMonitoringSignalToD1(
        WHERE id = ?`,
     )
     .bind(
-      transition.nextHealthStatus,
+      effectiveTransition.nextHealthStatus,
       now,
       nextCheckAt,
       nextAttempts,
@@ -409,26 +458,36 @@ export async function applyMonitoringSignalToD1(
       nextConsecutiveFailures,
       nextClosureCount,
       JSON.stringify(nextSignals),
-      transition.nextLifecycleStatus,
-      transition.explanation,
+      effectiveTransition.nextLifecycleStatus,
+      effectiveTransition.explanation,
       now,
       monitoringId,
     )
     .run();
 
-  if (row.discovered_business_id) {
-    const nextReviewStatus = transition.closureConfirmed ? 'archived' : undefined;
+  if (row.discovered_business_id && !preserveArchivedState) {
+    const nextReviewStatus = effectiveTransition.closureConfirmed ? 'archived' : undefined;
+    // CRITICAL ANTI-FALSE-CLOSURE GUARD:
+    // Only archive a live published listing when closure is genuinely confirmed.
+    // Temporary outages (`watch`), unconfirmed investigations (`under_investigation`),
+    // and unverified relocation notices (`relocated`) keep the listing published while
+    // `business_monitoring.health_status` and `bot_review_queue` track the investigation.
+    const discoveredLifecycleUpdate = effectiveTransition.closureConfirmed
+      ? 'archived'
+      : effectiveTransition.nextLifecycleStatus === 'published'
+        ? 'published'
+        : null;
     await db
       .prepare(
         `UPDATE discovered_businesses
-         SET lifecycle_status = ?,
+         SET lifecycle_status = COALESCE(?, lifecycle_status),
              review_status = COALESCE(?, review_status),
              last_checked_at = ?,
              updated_at = ?
          WHERE id = ?`,
       )
       .bind(
-        transition.nextLifecycleStatus,
+        discoveredLifecycleUpdate,
         nextReviewStatus ?? null,
         now,
         now,
@@ -437,13 +496,13 @@ export async function applyMonitoringSignalToD1(
       .run();
   }
 
-  if (row.health_status !== transition.nextHealthStatus) {
+  if (row.health_status !== effectiveTransition.nextHealthStatus) {
     await recordBusinessChangeHistory(db, {
       discoveredBusinessId: row.discovered_business_id,
       businessId: row.business_id,
       fieldChanged: 'monitoring_health_status',
       oldValue: row.health_status,
-      newValue: transition.nextHealthStatus,
+      newValue: effectiveTransition.nextHealthStatus,
       changeSource: 'monitoring_bot',
       actorEmail: options.actorEmail ?? 'system:monitoring-bot',
       reason: `${signal.kind}: ${signal.detail}`,
@@ -452,7 +511,11 @@ export async function applyMonitoringSignalToD1(
     });
   }
 
-  if (transition.shouldCreateReviewTask && transition.reviewReason && transition.suggestedAction) {
+  if (
+    effectiveTransition.shouldCreateReviewTask &&
+    effectiveTransition.reviewReason &&
+    effectiveTransition.suggestedAction
+  ) {
     const existingTask = await db
       .prepare(
         `SELECT id FROM bot_review_queue
@@ -460,7 +523,11 @@ export async function applyMonitoringSignalToD1(
            AND review_reason = ?
            AND (discovered_business_id = ? OR business_id = ?)`,
       )
-      .bind(transition.reviewReason, row.discovered_business_id ?? '', row.business_id ?? '')
+      .bind(
+        effectiveTransition.reviewReason,
+        row.discovered_business_id ?? '',
+        row.business_id ?? '',
+      )
       .first<{ id: string }>();
 
     if (!existingTask) {
@@ -476,9 +543,9 @@ export async function applyMonitoringSignalToD1(
           `rev_${crypto.randomUUID()}`,
           row.discovered_business_id,
           row.business_id,
-          transition.reviewReason,
+          effectiveTransition.reviewReason,
           JSON.stringify([signal]),
-          transition.suggestedAction,
+          effectiveTransition.suggestedAction,
           now,
           now,
         )
@@ -486,5 +553,305 @@ export async function applyMonitoringSignalToD1(
     }
   }
 
-  return transition;
+  return effectiveTransition;
+}
+
+export interface DueMonitoringRecord {
+  id: string;
+  discoveredBusinessId: string | null;
+  businessId: string | null;
+  sourceId: string | null;
+  healthStatus: MonitoringHealthStatus;
+  nextCheckAt: number;
+}
+
+/**
+ * Selects due monitoring records and atomically locks them (`check_in_progress_until`)
+ * so concurrent scheduler runs or queue workers never double-select the same business.
+ */
+export async function selectDueMonitoringRecords(
+  db: D1Database,
+  opts: { limit?: number; lockMs?: number; now?: number } = {},
+): Promise<DueMonitoringRecord[]> {
+  const now = opts.now ?? Date.now();
+  const limit = Math.min(100, Math.max(1, Math.trunc(opts.limit ?? 10)));
+  const lockMs = Math.max(60_000, Math.trunc(opts.lockMs ?? 15 * 60_000));
+  const lockUntil = now + lockMs;
+
+  let candidates: Array<{
+    id: string;
+    discovered_business_id: string | null;
+    business_id: string | null;
+    source_id: string | null;
+    health_status: MonitoringHealthStatus;
+    next_check_at: number;
+  }> = [];
+
+  try {
+    const res = await db
+      .prepare(
+        `SELECT m.id, m.discovered_business_id, m.business_id, d.source_id,
+                m.health_status, m.next_check_at
+         FROM business_monitoring m
+         LEFT JOIN discovered_businesses d ON d.id = m.discovered_business_id
+         WHERE m.health_status NOT IN ('archived', 'confirmed_closed')
+           AND m.next_check_at <= ?
+           AND (m.check_in_progress_until IS NULL OR m.check_in_progress_until <= ?)
+         ORDER BY m.next_check_at ASC
+         LIMIT ?`,
+      )
+      .bind(now, now, limit)
+      .all<{
+        id: string;
+        discovered_business_id: string | null;
+        business_id: string | null;
+        source_id: string | null;
+        health_status: MonitoringHealthStatus;
+        next_check_at: number;
+      }>();
+    candidates = res.results ?? [];
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (!/no such (column|table)/i.test(msg)) throw err;
+    return [];
+  }
+
+  const locked: DueMonitoringRecord[] = [];
+  for (const row of candidates) {
+    const upd = await db
+      .prepare(
+        `UPDATE business_monitoring
+         SET check_in_progress_until = ?, updated_at = ?
+         WHERE id = ?
+           AND health_status NOT IN ('archived', 'confirmed_closed')
+           AND (check_in_progress_until IS NULL OR check_in_progress_until <= ?)`,
+      )
+      .bind(lockUntil, now, row.id, now)
+      .run();
+    if (Number(upd.meta?.changes ?? 0) === 1) {
+      locked.push({
+        id: row.id,
+        discoveredBusinessId: row.discovered_business_id,
+        businessId: row.business_id,
+        sourceId: row.source_id,
+        healthStatus: row.health_status,
+        nextCheckAt: Number(row.next_check_at),
+      });
+    }
+  }
+
+  return locked;
+}
+
+export interface MonitoringExecutionResult {
+  monitoringId: string;
+  signalKind: MonitoringSignalInput['kind'];
+  transition: MonitoringTransitionResult;
+  evidenceId: string | null;
+  probedUrl: string | null;
+}
+
+/**
+ * Executes a real scheduled monitoring check for a single `business_monitoring` record:
+ * - Safely probes the business's public website (if present) using SSRF-guarded fetch.
+ * - Detects liveness, outages, explicit closure notices, relocation notices, and phone changes.
+ * - Appends traceable `business_evidence` (for discovered listings) without overwriting
+ *   existing address/phone blindly.
+ * - Applies the progressive anti-false-closure transition in D1 and releases the lock.
+ */
+export async function executeMonitoringCheck(
+  db: D1Database,
+  monitoringId: string,
+  opts: {
+    fetchImpl?: typeof fetch;
+    userAgent?: string;
+    closureConfirmThreshold?: number;
+    now?: number;
+  } = {},
+): Promise<MonitoringExecutionResult> {
+  const now = opts.now ?? Date.now();
+  try {
+    const record = await db
+      .prepare(
+        `SELECT m.id, m.discovered_business_id, m.business_id, m.health_status,
+                d.source_id, d.source_record_id, d.website AS disc_website,
+                d.phone AS disc_phone, d.normalized_phone AS disc_norm_phone,
+                d.attribution_text AS disc_attribution,
+                b.website AS biz_website, b.phone AS biz_phone
+         FROM business_monitoring m
+         LEFT JOIN discovered_businesses d ON d.id = m.discovered_business_id
+         LEFT JOIN businesses b ON b.id = m.business_id
+         WHERE m.id = ?`,
+      )
+      .bind(monitoringId)
+      .first<{
+        id: string;
+        discovered_business_id: string | null;
+        business_id: string | null;
+        health_status: MonitoringHealthStatus;
+        source_id: string | null;
+        source_record_id: string | null;
+        disc_website: string | null;
+        disc_phone: string | null;
+        disc_norm_phone: string | null;
+        disc_attribution: string | null;
+        biz_website: string | null;
+        biz_phone: string | null;
+      }>();
+
+    if (!record) {
+      throw new Error(`Monitoring record "${monitoringId}" not found.`);
+    }
+
+    const websiteUrl = (record.disc_website ?? record.biz_website ?? '').trim() || null;
+    const existingPhoneRaw = record.disc_phone ?? record.biz_phone ?? null;
+    const existingPhoneE164 =
+      record.disc_norm_phone ?? normalizeNigerianPhone(existingPhoneRaw)?.e164 ?? null;
+
+    let signal: MonitoringSignalInput;
+    let evidenceValue: string;
+    let evidenceNotes: string;
+
+    if (!websiteUrl) {
+      signal = {
+        kind: 'check_passed',
+        detail: 'Periodic liveness schedule check (no public website URL configured to probe).',
+        now,
+      };
+      evidenceValue = 'no_website_configured';
+      evidenceNotes = signal.detail;
+    } else {
+      let probe: WebsiteMonitoringProbeResult;
+      try {
+        probe = await probeBusinessWebsite(websiteUrl, {
+          fetchImpl: opts.fetchImpl,
+          userAgent: opts.userAgent,
+        });
+      } catch (err) {
+        probe = {
+          reachable: false,
+          statusCode: null,
+          closureNoticeDetected: false,
+          relocationNoticeDetected: false,
+          extractedPhones: [],
+          detectedSignals: ['unsafe_or_invalid_url'],
+          errorMessage: err instanceof Error ? err.message : 'Website URL failed safety check.',
+        };
+      }
+
+      if (probe.closureNoticeDetected) {
+        signal = {
+          kind: 'website_closure_notice',
+          detail:
+            probe.statusCode === 410
+              ? `Website returned HTTP 410 Gone (${websiteUrl})`
+              : `Explicit permanent closure notice detected on website (${probe.detectedSignals.join(', ')})`,
+          sourceUrl: websiteUrl,
+          now,
+        };
+      } else if (probe.relocationNoticeDetected) {
+        signal = {
+          kind: 'website_relocation_notice',
+          detail: `Relocation notice detected on website (${probe.detectedSignals.join(', ')})`,
+          sourceUrl: websiteUrl,
+          now,
+        };
+      } else if (!probe.reachable) {
+        signal = {
+          kind: 'website_unreachable',
+          detail: probe.errorMessage ?? `Website unreachable (${websiteUrl})`,
+          sourceUrl: websiteUrl,
+          now,
+        };
+      } else {
+        const observedE164s = probe.extractedPhones
+          .map((p) => normalizeNigerianPhone(p)?.e164 ?? null)
+          .filter((p): p is string => Boolean(p));
+        const phoneChanged =
+          Boolean(existingPhoneE164) &&
+          observedE164s.length > 0 &&
+          !observedE164s.includes(existingPhoneE164!);
+
+        if (phoneChanged) {
+          signal = {
+            kind: 'phone_changed',
+            detail: `Website published phone ${observedE164s[0]} differs from recorded phone ${existingPhoneE164}.`,
+            observedValue: observedE164s[0],
+            sourceUrl: websiteUrl,
+            now,
+          };
+        } else {
+          signal = {
+            kind: 'check_passed',
+            detail: `Website reachable (HTTP ${probe.statusCode ?? 200}); listing signals consistent.`,
+            sourceUrl: websiteUrl,
+            now,
+          };
+        }
+      }
+
+      evidenceValue = JSON.stringify({
+        reachable: probe.reachable,
+        statusCode: probe.statusCode,
+        closureNoticeDetected: probe.closureNoticeDetected,
+        relocationNoticeDetected: probe.relocationNoticeDetected,
+        extractedPhones: probe.extractedPhones,
+        detectedSignals: probe.detectedSignals,
+      });
+      evidenceNotes = signal.detail;
+    }
+
+    let evidenceId: string | null = null;
+    if (record.discovered_business_id && record.source_id) {
+      evidenceId = `bev_${crypto.randomUUID()}`;
+      await db
+        .prepare(
+          `INSERT INTO business_evidence (
+            id, discovered_business_id, source_id, evidence_type, field_name,
+            evidence_value, source_url, source_record_id, source_timestamp,
+            collected_at, confidence, licence_reference, attribution_text, notes, created_at
+          ) VALUES (?, ?, ?, 'website_check', 'monitoring_probe', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+        )
+        .bind(
+          evidenceId,
+          record.discovered_business_id,
+          record.source_id,
+          evidenceValue.slice(0, 1900),
+          websiteUrl,
+          record.source_record_id,
+          now,
+          now,
+          signal.kind === 'check_passed' ? 0.8 : 0.7,
+          record.disc_attribution,
+          evidenceNotes.slice(0, 950),
+          now,
+        )
+        .run()
+        .catch(() => {
+          evidenceId = null;
+        });
+    }
+
+    const transition = await applyMonitoringSignalToD1(db, monitoringId, signal, {
+      closureConfirmThreshold: opts.closureConfirmThreshold,
+    });
+
+    return {
+      monitoringId,
+      signalKind: signal.kind,
+      transition,
+      evidenceId,
+      probedUrl: websiteUrl,
+    };
+  } finally {
+    await db
+      .prepare(
+        `UPDATE business_monitoring
+         SET check_in_progress_until = NULL, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(now, monitoringId)
+      .run()
+      .catch(() => {});
+  }
 }
