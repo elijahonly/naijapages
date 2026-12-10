@@ -26,6 +26,15 @@ export const PALETTE = {
   selectedSide: '#6f5019',
   groove: '#0a0f26',
   label: '#f2ecdf',
+  /** Light effects. Brass for the border, selection and the intro; warm ivory for city lights; jade where listings are. */
+  border: '#d39a35',
+  borderHot: '#fff0c9',
+  flash: '#f1c15a',
+  cityLight: '#ffdca0',
+  capitalLight: '#ffc861',
+  listedLight: '#58e0b6',
+  ripple: '#f3d08a',
+  edge: '#f2c35b',
 };
 
 /** 0..1, eased so a state with a few listings is visibly different from one with none, but a giant never swamps the rest. */

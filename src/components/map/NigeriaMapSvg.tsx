@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
-import { stateToSvgPath } from '../../data/geo/nigeriaGeo';
+import { STATE_CAPITALS } from '../../data/geo/capitals';
+import { projectLonLat, stateToSvgPath } from '../../data/geo/nigeriaGeo';
 import { STATES_DATA } from '../../data/nigeriaData';
+import { nationalOutline, simplifyLoop } from './atlasOutline';
 import { PALETTE, ZONE_TOP, intensityFor, maxCount, mixHex } from './atlasPalette';
 import type { AtlasRendererProps } from './atlasTypes';
 
@@ -18,8 +20,11 @@ const ZONE_BY_KEY = new Map(STATES_DATA.map((s) => [s.key, s.zone]));
  * A flat, top-down rendering of the same boundary data as the 3D scene, drawn as stacked copies of each state to
  * suggest relief. It is the instant poster while WebGL loads, the fallback where WebGL is missing, and the whole experience
  * on reduced-data connections, so it is interactive and keyboard-aware, not a picture.
+ *
+ * `decorated` adds the glowing border and the city lights. It is off while the SVG is only the poster for the 3D scene,
+ * which brings its own lights on during its opening, so nothing appears, vanishes and appears again.
  */
-function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onSelect, onHover, onProject }: AtlasRendererProps) {
+function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onSelect, onHover, onProject, decorated = false }: AtlasRendererProps & { decorated?: boolean }) {
   const svgRef = useRef<SVGSVGElement>(null);
 
   const layout = useMemo(() => {
@@ -78,6 +83,31 @@ function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onSelect, onHove
 
   const small = useMemo(() => geo.states.filter((s) => s.area < SMALL_AREA), [geo]);
 
+  const outlinePath = useMemo(() => {
+    if (!decorated) return '';
+    return nationalOutline(geo)
+      .map((loop) => {
+        const simple = simplifyLoop(loop, 0.0012);
+        let d = '';
+        for (let i = 0; i < simple.length; i += 2) d += `${i === 0 ? 'M' : 'L'}${(simple[i] * SCALE).toFixed(1)} ${(-simple[i + 1] * SCALE).toFixed(1)}`;
+        return `${d}Z`;
+      })
+      .join('');
+  }, [geo, decorated]);
+
+  const capitals = useMemo(
+    () =>
+      decorated
+        ? geo.states.flatMap((s) => {
+            const c = STATE_CAPITALS[s.key];
+            if (!c) return [];
+            const [x, y] = projectLonLat(geo.meta, c[1], c[0]);
+            return [{ key: s.key, x: x * SCALE, y: -y * SCALE }];
+          })
+        : [],
+    [geo, decorated],
+  );
+
   return (
     <svg
       ref={svgRef}
@@ -104,7 +134,32 @@ function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onSelect, onHove
         <filter id="ng-drop" x="-10%" y="-10%" width="120%" height="130%">
           <feDropShadow dx="0" dy="14" stdDeviation="14" floodColor="#02050f" floodOpacity="0.55" />
         </filter>
+        {decorated && (
+          <>
+            <filter id="ng-glow" x="-10%" y="-10%" width="120%" height="120%">
+              <feGaussianBlur stdDeviation="6" />
+            </filter>
+            <radialGradient id="ng-light">
+              <stop offset="0" stopColor="#fff8e8" />
+              <stop offset="0.3" stopColor={PALETTE.cityLight} stopOpacity="0.9" />
+              <stop offset="1" stopColor={PALETTE.cityLight} stopOpacity="0" />
+            </radialGradient>
+            <radialGradient id="ng-light-on">
+              <stop offset="0" stopColor="#fff8e8" />
+              <stop offset="0.3" stopColor={PALETTE.edge} stopOpacity="0.95" />
+              <stop offset="1" stopColor={PALETTE.edge} stopOpacity="0" />
+            </radialGradient>
+          </>
+        )}
       </defs>
+
+      {/* A brass halo round the whole country, under everything else so only its outer half shows. */}
+      {decorated && outlinePath && (
+        <g pointerEvents="none">
+          <path d={outlinePath} fill="none" stroke={PALETTE.border} strokeWidth={12} strokeOpacity={0.4} strokeLinejoin="round" filter="url(#ng-glow)" />
+          <path d={outlinePath} fill="none" stroke={PALETTE.borderHot} strokeWidth={1.6} strokeOpacity={0.55} strokeLinejoin="round" />
+        </g>
+      )}
 
       {/* Ground shadow for the whole country, then each state's wall and top. */}
       <g filter="url(#ng-drop)">
@@ -139,6 +194,27 @@ function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onSelect, onHove
             strokeLinejoin="round"
             transform={`translate(0 ${-LIFT})`}
           />
+        </g>
+      )}
+
+      {/* City lights at each state capital; the active state's rides up with it. */}
+      {capitals.length > 0 && (
+        <g pointerEvents="none">
+          {capitals.map((c, i) => {
+            const on = c.key === active;
+            return (
+              <circle
+                key={c.key}
+                cx={c.x}
+                cy={c.y - (on ? LIFT : 0)}
+                r={on ? 11 : c.key === 'fct' ? 8.5 : 7}
+                fill={on ? 'url(#ng-light-on)' : 'url(#ng-light)'}
+                opacity={selectedKey && c.key !== selectedKey ? 0.5 : 1}
+                className={on ? undefined : 'atlas-twinkle'}
+                style={on ? undefined : { animationDelay: `${((i * 0.61) % 3.4).toFixed(2)}s` }}
+              />
+            );
+          })}
         </g>
       )}
     </svg>

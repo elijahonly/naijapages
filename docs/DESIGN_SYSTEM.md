@@ -61,9 +61,19 @@ panels), `skeleton` (shimmer).
 ## Motion
 
 * Easing tokens: `--ease-out-expo` for entrances, `--ease-soft` for fades. Entrances and transitions run 0.2 to 0.35 s;
-  the only long motions are the loading shimmer and the map's intro rise.
+  the only long motions are the loading shimmer, the map's opening shot, and the occasional sheen across the hero's
+  marketplace card.
+* The 3D map's opening (about 3 s): the camera starts overhead, matching the flat poster it fades in over, and swoops
+  into the three-quarter view while the states rise in a wave from Abuja, each landing with a brief brass outline, and a
+  light traces the border from Lagos round the country. Afterwards it stays quietly alive: a spark runs round the border
+  every 15 s, city lights at the state capitals twinkle, a ripple spreads from a capital every couple of seconds (more
+  often where there are listings), the map leans gently toward the mouse, and states pop up on a soft spring when hovered
+  or selected. Listings show as jade tops and a jade column of light over the capital, sized by the real count.
+* Brass is the map's light (border, outlines, selection); jade still means listings. The low-power 3D map keeps the
+  glowing border and city lights but none of the idle motion; the flat SVG map draws them too, with a slow twinkle.
 * `prefers-reduced-motion: reduce` collapses every CSS animation and transition to an instant change and turns off
-  smooth scrolling; the 3D map also skips its intro and idle motion and updates immediately.
+  smooth scrolling; the 3D map also skips its intro and idle motion (no spark, twinkle, ripples, sway or mouse tilt) and
+  updates immediately.
 
 ## Dark mode
 

@@ -3,6 +3,7 @@ import { FeaturedDiscoveries } from '../components/home/FeaturedDiscoveries';
 import { Hero } from '../components/home/Hero';
 import { JoinSection } from '../components/home/JoinSection';
 import { LocationsSection } from '../components/home/LocationsSection';
+import { MarketplaceShowcase } from '../components/home/MarketplaceShowcase';
 import { organizationJsonLd, useSeo, websiteJsonLd } from '../lib/seo';
 
 export function HomePage() {
@@ -15,6 +16,7 @@ export function HomePage() {
   return (
     <>
       <Hero />
+      <MarketplaceShowcase />
       <CategoryIndex />
       <FeaturedDiscoveries />
       <LocationsSection />
