@@ -264,7 +264,7 @@ const PostAdForm: React.FC<PostAdModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="bg-gradient-to-r from-emerald-700 via-emerald-600 to-teal-700 text-white p-5 flex items-center justify-between shrink-0">
+        <div className="bg-gradient-to-r from-ink-950 to-adire-800 text-white p-5 flex items-center justify-between shrink-0">
           <div>
             <div className="flex items-center gap-2">
               <span className="text-xl">🛍️</span>

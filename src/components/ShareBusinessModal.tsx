@@ -2,6 +2,7 @@ import { useModal } from '../hooks/useModal';
 import React, { useState } from 'react';
 import { X, Copy, Check, MessageCircle, Share2, Globe, MapPin, Phone, Star, QrCode } from 'lucide-react';
 import { Business } from '../types';
+import { businessLink } from '../lib/router';
 
 interface ShareBusinessModalProps {
   business: Business | null;
@@ -20,7 +21,7 @@ const ShareBusiness: React.FC<ShareBusinessModalProps & { business: Business }> 
   const [copied, setCopied] = useState(false);
 
   const shareText = `Check out ${business.name} on NaijaPages! Category: ${business.category}, located in ${business.lga ? business.lga + ', ' : ''}${business.state} State, Nigeria. Phone: ${business.phone || 'Available on NaijaPages'}.`;
-  const shareUrl = window.location.href;
+  const shareUrl = businessLink(business.id);
 
   const handleCopy = () => {
     navigator.clipboard.writeText(`${shareText}\n${shareUrl}`);

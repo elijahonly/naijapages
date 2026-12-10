@@ -9,6 +9,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit && tsc -p worker/tsconfig.json --noEmit",
+    "test:web": "tsx --test config/seo-routes.test.ts scripts/build-nigeria-geo.test.ts src/components/map/atlas.test.ts src/data/geo/nigeriaGeo.test.ts src/lib/router.test.ts src/lib/search.test.ts src/lib/seo.test.ts",
+    "geo:build": "tsx scripts/build-nigeria-geo.ts",
     "cf:typecheck": "tsc -p worker/tsconfig.json --noEmit",
     "cf:test": "tsx --test src/lib/localFallback.test.ts src/lib/qrCode.test.ts src/services/directory.test.ts worker/src/worker.test.ts worker/src/auth.test.ts worker/src/data.test.ts worker/src/media.test.ts worker/src/discovery.test.ts worker/src/discoveryOrchestration.test.ts worker/src/osmDiscovery.test.ts worker/src/discoveryIntelligence.test.ts worker/src/discoveryEndToEnd.test.ts scripts/migration/migration.test.ts scripts/cleanup-synthetic-d1.test.ts",
     "cf:test:osm:live": "tsx --test worker/src/osmLiveIntegration.test.ts",
@@ -27,12 +29,12 @@
     "cf:validate": "npm run build && wrangler deploy --env production --dry-run",
     "cf:deploy:dev": "npm run build && wrangler deploy --env development",
     "cf:deploy:prod": "npm run build && wrangler deploy --env production",
-    "rules:deploy": "npx firebase-tools deploy --only firestore",
-    "hosting:deploy": "npm run build && npx firebase-tools deploy --only hosting",
     "deploy": "npm run build && wrangler deploy --env production"
   },
   "dependencies": {
     "@cloudflare/workers-types": "^5.20261118.1",
+    "@fontsource-variable/fraunces": "^5.3.1",
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/qrcode": "^1.5.6",
@@ -48,18 +50,20 @@
     "qrcode": "^1.5.4",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "three": "^0.187.0",
     "vite": "^8.3.0",
     "wrangler": "^4.164.0"
   },
   "devDependencies": {
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.187.0",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript": "^7.0.2"
   }
 }

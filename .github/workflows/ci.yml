@@ -35,6 +35,8 @@ jobs:
         run: npm run lint
       - name: Unit and integration tests
         run: npm run cf:test
+      - name: Frontend unit tests (map data, router, search, SEO)
+        run: npm run test:web
       - name: Build frontend
         run: npm run build
       - name: Cloudflare production configuration dry-run

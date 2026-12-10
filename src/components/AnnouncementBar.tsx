@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
 import { Megaphone, X } from 'lucide-react';
+import React, { useState } from 'react';
 import { hashString } from '../lib/daily';
 
 interface AnnouncementBarProps {
@@ -17,13 +17,11 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({ enabled, text 
       return false;
     }
   });
-
   if (!enabled || !text || dismissed) return null;
-
   return (
-    <div role="status" className="bg-amber-400 text-slate-950 text-xs font-semibold px-4 py-2 flex items-center justify-center gap-2 relative">
-      <Megaphone size={14} className="shrink-0" />
-      <span className="text-center leading-snug pr-6">{text}</span>
+    <div role="status" className="relative flex items-center justify-center gap-2 bg-brass-400 px-12 py-2 text-[13px] font-semibold text-ink-950">
+      <Megaphone className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <span className="text-center leading-snug">{text}</span>
       <button
         type="button"
         aria-label="Dismiss announcement"
@@ -35,9 +33,9 @@ export const AnnouncementBar: React.FC<AnnouncementBarProps> = ({ enabled, text 
             /* ignore */
           }
         }}
-        className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded hover:bg-black/10"
+        className="absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full hover:bg-black/10"
       >
-        <X size={14} />
+        <X className="h-4 w-4" />
       </button>
     </div>
   );

@@ -167,7 +167,7 @@ const BusinessDetails: React.FC<BusinessDetailsModalProps & { business: Business
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header Banner */}
-        <div className="relative bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-900 text-white p-5 sm:p-6 shrink-0">
+        <div className="relative bg-gradient-to-r from-ink-950 via-adire-900 to-adire-800 text-white p-5 sm:p-6 shrink-0">
           <button
             onClick={onClose}
             className="absolute top-4 right-4 p-2 text-white/80 hover:text-white bg-black/20 hover:bg-black/40 rounded-full transition-colors cursor-pointer"

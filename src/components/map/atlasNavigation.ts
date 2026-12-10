@@ -1,0 +1,44 @@
+import type { GeoState } from '../../data/geo/nigeriaGeo';
+
+export type Direction = 'up' | 'down' | 'left' | 'right';
+
+const VECTORS: Record<Direction, [number, number]> = {
+  up: [0, 1],
+  down: [0, -1],
+  left: [-1, 0],
+  right: [1, 0],
+};
+
+/**
+ * The state to move to when an arrow key is pressed: the nearest label anchor roughly in that direction (within 60 degrees),
+ * with a penalty for drifting off-axis. Returns null when there is nothing that way, so the focus simply stays put.
+ */
+export function nearestInDirection(states: readonly GeoState[], fromKey: string, dir: Direction): string | null {
+  const from = states.find((s) => s.key === fromKey);
+  if (!from) return null;
+  const [dx, dy] = VECTORS[dir];
+  let best: string | null = null;
+  let bestScore = Infinity;
+  for (const s of states) {
+    if (s.key === fromKey) continue;
+    const vx = s.anchor[0] - from.anchor[0];
+    const vy = s.anchor[1] - from.anchor[1];
+    const dist = Math.hypot(vx, vy);
+    if (dist === 0) continue;
+    const cos = (vx * dx + vy * dy) / dist;
+    if (cos < 0.5) continue;
+    const score = dist * (1 + (1 - cos) * 1.5);
+    if (score < bestScore) {
+      bestScore = score;
+      best = s.key;
+    }
+  }
+  return best;
+}
+
+export const ARROW_DIRECTIONS: Record<string, Direction> = {
+  ArrowUp: 'up',
+  ArrowDown: 'down',
+  ArrowLeft: 'left',
+  ArrowRight: 'right',
+};

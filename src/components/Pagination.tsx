@@ -1,10 +1,6 @@
+import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
 import React from 'react';
-import { 
-  ChevronLeft, 
-  ChevronRight, 
-  ChevronsLeft, 
-  ChevronsRight 
-} from 'lucide-react';
+import { cn } from '../lib/cn';
 
 interface PaginationProps {
   currentPage: number;
@@ -14,151 +10,90 @@ interface PaginationProps {
   onPageSizeChange: (size: number) => void;
 }
 
-export const Pagination: React.FC<PaginationProps> = ({
-  currentPage,
-  totalItems,
-  pageSize,
-  onPageChange,
-  onPageSizeChange,
-}) => {
+export const PAGE_SIZES = [12, 24, 36, 48] as const;
+
+const step =
+  'grid h-10 w-10 place-items-center rounded-full text-ink-700 ring-1 ring-inset ring-ink-200 transition-colors hover:enabled:bg-ink-100 disabled:opacity-40 dark:text-ink-100 dark:ring-ink-700 dark:hover:enabled:bg-ink-800';
+
+export const Pagination: React.FC<PaginationProps> = ({ currentPage, totalItems, pageSize, onPageChange, onPageSizeChange }) => {
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
-  
   if (totalItems === 0) return null;
 
   const startItem = (currentPage - 1) * pageSize + 1;
   const endItem = Math.min(currentPage * pageSize, totalItems);
 
-  // Generate page numbers with ellipsis window
-  const getPageNumbers = (): (number | string)[] => {
-    if (totalPages <= 7) {
-      return Array.from({ length: totalPages }, (_, i) => i + 1);
-    }
+  // A window of page numbers with ellipses, so the control stays one line long.
+  const pages: Array<number | '…'> =
+    totalPages <= 7
+      ? Array.from({ length: totalPages }, (_, i) => i + 1)
+      : currentPage <= 4
+        ? [1, 2, 3, 4, 5, '…', totalPages]
+        : currentPage >= totalPages - 3
+          ? [1, '…', totalPages - 4, totalPages - 3, totalPages - 2, totalPages - 1, totalPages]
+          : [1, '…', currentPage - 1, currentPage, currentPage + 1, '…', totalPages];
 
-    if (currentPage <= 4) {
-      return [1, 2, 3, 4, 5, '...', totalPages];
-    }
-
-    if (currentPage >= totalPages - 3) {
-      return [1, '...', totalPages - 4, totalPages - 3, totalPages - 2, totalPages - 1, totalPages];
-    }
-
-    return [1, '...', currentPage - 1, currentPage, currentPage + 1, '...', totalPages];
-  };
-
-  const pages = getPageNumbers();
-
-  const handlePageClick = (page: number) => {
-    if (page >= 1 && page <= totalPages && page !== currentPage) {
-      onPageChange(page);
-    }
+  const go = (page: number) => {
+    if (page >= 1 && page <= totalPages && page !== currentPage) onPageChange(page);
   };
 
   return (
-    <div className="mt-8 pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs">
-      {/* Left: Summary and Page Size Select */}
-      <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-400">
-        <span>
-          Showing <b className="text-slate-900 dark:text-white font-bold">{startItem}</b> –{' '}
-          <b className="text-slate-900 dark:text-white font-bold">{endItem}</b> of{' '}
-          <b className="text-slate-900 dark:text-white font-bold">{totalItems}</b> businesses
-        </span>
-
-        <span className="hidden sm:inline text-slate-300 dark:text-slate-700">|</span>
-
-        <div className="flex items-center gap-1.5">
-          <span>Show per page:</span>
+    <nav aria-label="Pagination" className="mt-10 flex flex-col items-center justify-between gap-5 border-t border-ink-200 pt-6 text-sm dark:border-ink-800 sm:flex-row">
+      <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-ink-600 dark:text-ink-300">
+        <p>
+          Showing <b className="font-semibold text-ink-900 dark:text-white">{startItem}</b> to <b className="font-semibold text-ink-900 dark:text-white">{endItem}</b> of{' '}
+          <b className="font-semibold text-ink-900 dark:text-white">{totalItems}</b>
+        </p>
+        <label className="flex items-center gap-2">
+          <span>Per page</span>
           <select
             value={pageSize}
             onChange={(e) => onPageSizeChange(Number(e.target.value))}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-2 py-1 font-bold outline-none cursor-pointer"
-            aria-label="Businesses per page"
+            className="h-9 cursor-pointer rounded-full bg-white px-3 font-semibold text-ink-900 ring-1 ring-inset ring-ink-200 dark:bg-ink-900 dark:text-white dark:ring-ink-700"
           >
-            <option value={10}>10</option>
-            <option value={20}>20</option>
-            <option value={30}>30</option>
-            <option value={50}>50</option>
+            {PAGE_SIZES.map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
           </select>
-        </div>
+        </label>
       </div>
 
-      {/* Right: Page Navigation Buttons */}
-      <div className="flex flex-wrap items-center justify-center gap-1">
-        {/* First page */}
-        <button
-          onClick={() => handlePageClick(1)}
-          disabled={currentPage === 1}
-          className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed hover:enabled:bg-slate-100 dark:hover:enabled:bg-slate-800 transition-colors cursor-pointer"
-          title="First page"
-          aria-label="First page"
-        >
-          <ChevronsLeft className="w-4 h-4" />
+      <div className="flex items-center gap-1.5">
+        <button type="button" onClick={() => go(1)} disabled={currentPage === 1} className={step} aria-label="First page">
+          <ChevronsLeft className="h-4 w-4" />
         </button>
-
-        {/* Previous page */}
-        <button
-          onClick={() => handlePageClick(currentPage - 1)}
-          disabled={currentPage === 1}
-          className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed hover:enabled:bg-slate-100 dark:hover:enabled:bg-slate-800 transition-colors cursor-pointer"
-          title="Previous page"
-          aria-label="Previous page"
-        >
-          <ChevronLeft className="w-4 h-4" />
+        <button type="button" onClick={() => go(currentPage - 1)} disabled={currentPage === 1} className={step} aria-label="Previous page">
+          <ChevronLeft className="h-4 w-4" />
         </button>
-
-        {/* Numeric page pills */}
-        <div className="flex items-center gap-1">
-          {pages.map((p, idx) => {
-            if (p === '...') {
-              return (
-                <span key={`dots-${idx}`} className="px-2 text-slate-400 select-none">
-                  …
-                </span>
-              );
-            }
-
-            const pageNum = p as number;
-            const isActive = pageNum === currentPage;
-
-            return (
-              <button
-                key={pageNum}
-                onClick={() => handlePageClick(pageNum)}
-                className={`min-w-8 h-8 px-2 rounded-lg font-bold text-xs transition-all cursor-pointer flex items-center justify-center ${
-                  isActive
-                    ? 'bg-emerald-600 text-white shadow-xs scale-105'
-                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:border-emerald-500'
-                }`}
-                aria-current={isActive ? 'page' : undefined}
-                aria-label={`Page ${pageNum}`}
-              >
-                {pageNum}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Next page */}
-        <button
-          onClick={() => handlePageClick(currentPage + 1)}
-          disabled={currentPage === totalPages}
-          className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed hover:enabled:bg-slate-100 dark:hover:enabled:bg-slate-800 transition-colors cursor-pointer"
-          title="Next page"
-          aria-label="Next page"
-        >
-          <ChevronRight className="w-4 h-4" />
+        {pages.map((p, i) =>
+          p === '…' ? (
+            <span key={`gap-${i}`} aria-hidden="true" className="px-1 text-ink-400">
+              …
+            </span>
+          ) : (
+            <button
+              key={p}
+              type="button"
+              onClick={() => go(p)}
+              aria-current={p === currentPage ? 'page' : undefined}
+              aria-label={`Page ${p}`}
+              className={cn(
+                'h-10 min-w-10 rounded-full px-3 text-sm font-semibold tabular-nums transition-colors',
+                p === currentPage ? 'bg-ink-900 text-white dark:bg-ivory dark:text-ink-950' : 'text-ink-700 ring-1 ring-inset ring-ink-200 hover:bg-ink-100 dark:text-ink-100 dark:ring-ink-700 dark:hover:bg-ink-800',
+              )}
+            >
+              {p}
+            </button>
+          ),
+        )}
+        <button type="button" onClick={() => go(currentPage + 1)} disabled={currentPage === totalPages} className={step} aria-label="Next page">
+          <ChevronRight className="h-4 w-4" />
         </button>
-
-        {/* Last page */}
-        <button
-          onClick={() => handlePageClick(totalPages)}
-          disabled={currentPage === totalPages}
-          className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed hover:enabled:bg-slate-100 dark:hover:enabled:bg-slate-800 transition-colors cursor-pointer"
-          title="Last page"
-          aria-label="Last page"
-        >
-          <ChevronsRight className="w-4 h-4" />
+        <button type="button" onClick={() => go(totalPages)} disabled={currentPage === totalPages} className={step} aria-label="Last page">
+          <ChevronsRight className="h-4 w-4" />
         </button>
       </div>
-    </div>
+    </nav>
   );
 };

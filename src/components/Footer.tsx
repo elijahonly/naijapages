@@ -1,89 +1,103 @@
+import { Mail, MapPin, Phone } from 'lucide-react';
 import React from 'react';
-import { Mail, Phone, MapPin } from 'lucide-react';
+import { useData } from '../context/DataContext';
+import { useUi } from '../context/UiContext';
 import { SITE_NAME } from '../lib/config';
-import { SiteSettings } from '../types';
+import { paths } from '../lib/router';
 import { safeHttpUrl } from '../lib/security';
+import { Logo } from './brand/Logo';
+import { Container } from './ui/Container';
+import { Link } from './ui/Link';
 
-interface FooterProps {
-  settings: SiteSettings;
-  onOpenStateExplorer: () => void;
-  onOpenEmergency: () => void;
-  onAddBusiness: () => void;
-  onPostAd: () => void;
-}
+const linkClass = 'rounded text-left text-ivory/70 transition-colors hover:text-ivory';
 
-const linkCls = 'hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors cursor-pointer text-left';
-
-export const Footer: React.FC<FooterProps> = ({ settings, onOpenStateExplorer, onOpenEmergency, onAddBusiness, onPostAd }) => {
+export const Footer: React.FC = () => {
+  const { settings } = useData();
+  const ui = useUi();
   const whatsappDigits = settings.whatsapp.replace(/[^0-9]/g, '');
   const whatsappUrl = whatsappDigits ? safeHttpUrl(`https://wa.me/${whatsappDigits}`) : undefined;
 
   return (
-    <footer className="mt-16 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 pt-12 pb-8 px-4 sm:px-6 lg:px-8 text-xs text-slate-500 dark:text-slate-400">
-      <div className="max-w-7xl mx-auto grid grid-cols-2 md:grid-cols-4 gap-8">
-        <div className="col-span-2">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-black">🇳🇬</div>
-            <p className="font-extrabold text-base text-slate-900 dark:text-white tracking-tight">
-              Naija<span className="text-emerald-600 dark:text-emerald-400">Pages</span>
-            </p>
+    <footer className="surface-dark relative isolate overflow-hidden bg-ink-950 pb-8 pt-16 text-sm text-ivory/70">
+      <div aria-hidden="true" className="stage-pattern absolute inset-0 -z-10 opacity-[0.035] [-webkit-mask-image:linear-gradient(to_bottom,#000,transparent_70%)] [mask-image:linear-gradient(to_bottom,#000,transparent_70%)]" />
+      <Container>
+        <div className="grid grid-cols-1 gap-12 md:grid-cols-[1.4fr_1fr_1fr_1fr]">
+          <div>
+            <Link to={paths.home} aria-label={`${SITE_NAME}, home`} className="inline-block rounded-lg text-ivory">
+              <Logo />
+            </Link>
+            <p className="mt-4 max-w-xs leading-relaxed">Nigeria’s business directory and marketplace, across all 36 states and the Federal Capital Territory.</p>
+            {(settings.contactEmail || settings.contactPhone || whatsappUrl || settings.address) && (
+              <ul className="mt-5 space-y-2">
+                {settings.contactEmail && (
+                  <li className="flex items-center gap-2.5">
+                    <Mail className="h-4 w-4 shrink-0 text-brass-300" aria-hidden="true" />
+                    <a className={linkClass} href={`mailto:${settings.contactEmail}`}>
+                      {settings.contactEmail}
+                    </a>
+                  </li>
+                )}
+                {settings.contactPhone && (
+                  <li className="flex items-center gap-2.5">
+                    <Phone className="h-4 w-4 shrink-0 text-brass-300" aria-hidden="true" />
+                    <a className={linkClass} href={`tel:${settings.contactPhone.replace(/\s+/g, '')}`}>
+                      {settings.contactPhone}
+                    </a>
+                  </li>
+                )}
+                {settings.address && (
+                  <li className="flex items-start gap-2.5">
+                    <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-brass-300" aria-hidden="true" />
+                    <span>{settings.address}</span>
+                  </li>
+                )}
+              </ul>
+            )}
           </div>
-          <p className="mt-3 max-w-sm leading-relaxed text-[12px]">
-            Nigeria’s business directory and marketplace, connecting people with businesses and storefronts across all 36 States and the Federal Capital Territory.
-          </p>
 
-          {(settings.contactEmail || settings.contactPhone || whatsappUrl) && (
-            <ul className="mt-4 space-y-1.5 text-[12px]">
-              {settings.contactEmail && (
-                <li className="flex items-center gap-2">
-                  <Mail size={13} className="text-emerald-600 shrink-0" />
-                  <a className={linkCls} href={`mailto:${settings.contactEmail}`}>{settings.contactEmail}</a>
-                </li>
-              )}
-              {settings.contactPhone && (
-                <li className="flex items-center gap-2">
-                  <Phone size={13} className="text-emerald-600 shrink-0" />
-                  <a className={linkCls} href={`tel:${settings.contactPhone.replace(/\s+/g, '')}`}>{settings.contactPhone}</a>
-                </li>
-              )}
-              {settings.address && (
-                <li className="flex items-start gap-2">
-                  <MapPin size={13} className="text-emerald-600 shrink-0 mt-0.5" />
-                  <span>{settings.address}</span>
-                </li>
-              )}
+          <nav aria-label="Explore">
+            <h2 className="mb-4 font-semibold text-ivory">Explore</h2>
+            <ul className="space-y-2.5">
+              <li><Link className={linkClass} to={paths.explore}>All businesses</Link></li>
+              <li><Link className={linkClass} to="/#categories">Categories</Link></li>
+              <li><Link className={linkClass} to={paths.states}>Locations</Link></li>
+              <li><Link className={linkClass} to={paths.marketplace}>Marketplace</Link></li>
             </ul>
-          )}
+          </nav>
+
+          <nav aria-label="For businesses">
+            <h2 className="mb-4 font-semibold text-ivory">For businesses</h2>
+            <ul className="space-y-2.5">
+              <li><button type="button" className={linkClass} onClick={ui.openAddBusiness}>List your business</button></li>
+              <li><button type="button" className={linkClass} onClick={ui.openPostAd}>Post an ad</button></li>
+            </ul>
+          </nav>
+
+          <nav aria-label="Company">
+            <h2 className="mb-4 font-semibold text-ivory">Company</h2>
+            <ul className="space-y-2.5">
+              <li><Link className={linkClass} to={paths.about}>About</Link></li>
+              <li><Link className={linkClass} to={paths.contact}>Contact</Link></li>
+              <li><button type="button" className={linkClass} onClick={ui.openEmergency}>Emergency numbers</button></li>
+            </ul>
+          </nav>
         </div>
 
-        <nav aria-label="Explore">
-          <h3 className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px] mb-3">Explore</h3>
-          <ul className="space-y-2 font-medium text-slate-600 dark:text-slate-300">
-            <li><a className={linkCls} href="#/">Business Directory</a></li>
-            <li><a className={`${linkCls} font-bold text-amber-600 dark:text-amber-400`} href="#/marketplace">🛍️ Marketplace</a></li>
-            <li><button type="button" className={linkCls} onClick={onOpenStateExplorer}>Browse 36 States</button></li>
-            <li><button type="button" className={`${linkCls} hover:!text-red-500`} onClick={onOpenEmergency}>Emergency 112 / 767</button></li>
-          </ul>
-        </nav>
-
-        <nav aria-label="Company">
-          <h3 className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px] mb-3">Company</h3>
-          <ul className="space-y-2 font-medium text-slate-600 dark:text-slate-300">
-            <li><a className={linkCls} href="#/about">About Us</a></li>
-            <li><a className={linkCls} href="#/contact">Contact Us</a></li>
-            <li><button type="button" className={linkCls} onClick={onAddBusiness}>List Your Business</button></li>
-            <li><button type="button" className={linkCls} onClick={onPostAd}>Post a Free Ad</button></li>
-          </ul>
-        </nav>
-      </div>
-
-      <div className="max-w-7xl mx-auto pt-6 mt-8 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-slate-400">
-        <p>© {new Date().getFullYear()} {SITE_NAME}. All rights reserved.</p>
-        <p>
-          Listings are provided by businesses and members.{' '}
-          <a href="#/contact" className="underline underline-offset-2 hover:text-emerald-600">Spotted a problem? Tell us.</a>
-        </p>
-      </div>
+        <div className="mt-14 flex flex-col gap-3 border-t border-white/10 pt-6 text-[13px] text-ivory/55 md:flex-row md:items-center md:justify-between">
+          <p>
+            © {new Date().getFullYear()} {SITE_NAME}. Listings are provided by businesses and members.{' '}
+            <Link to={paths.contact} className="underline underline-offset-2 hover:text-ivory">
+              Spotted a problem? Tell us.
+            </Link>
+          </p>
+          <p>
+            Map data:{' '}
+            <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-ivory">
+              Natural Earth
+            </a>
+          </p>
+        </div>
+      </Container>
     </footer>
   );
 };

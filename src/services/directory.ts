@@ -4,6 +4,7 @@
  */
 
 import { apiFetch } from '../lib/apiClient';
+import { fold } from '../lib/text';
 import type {
   Business,
   GeopoliticalZoneCode,
@@ -212,34 +213,39 @@ export function matchesStateAlias(selectedState: string, businessState: string):
   return sel === biz;
 }
 
+/** One folded, searchable string per business, computed once. Fields are joined with a character nobody can type. */
+const searchTextCache = new WeakMap<Business, string>();
+function searchTextOf(b: Business): string {
+  let text = searchTextCache.get(b);
+  if (text === undefined) {
+    text = fold([b.name, b.category, b.state, b.lga, b.address, ...(b.tags ?? []), b.description].filter(Boolean).join('\u0001'));
+    searchTextCache.set(b, text);
+  }
+  return text;
+}
+
 export function filterAndSortBusinesses(
   businesses: Business[],
   filters: BusinessFilterState,
   stateZoneMap: Record<string, GeopoliticalZoneCode>,
 ): Business[] {
   const bookmarkSet = filters.showingBookmarksOnly ? new Set(filters.bookmarks) : null;
-  const q = filters.searchTerm.trim().toLowerCase();
+  // Folded so that "ola" finds "Ọlá" and "segun" finds "Ṣẹ́gun": Yoruba and Igbo names carry marks people rarely type.
+  const q = fold(filters.searchTerm);
 
   return businesses
     .filter((b) => {
       if (bookmarkSet && !bookmarkSet.has(b.id)) return false;
 
       if (q) {
-        const matchName = b.name.toLowerCase().includes(q);
-        const matchCat = b.category.toLowerCase().includes(q);
-        const stLower = b.state.toLowerCase();
+        const stLower = b.state.trim().toLowerCase();
         const matchState =
-          stLower.includes(q) ||
           (stLower === 'fct' && 'abuja'.includes(q)) ||
           (stLower === 'rivers' && 'port harcourt'.includes(q)) ||
           (stLower === 'oyo' && 'ibadan'.includes(q)) ||
-          (stLower === 'kano' && ('kano'.includes(q) || 'centre of commerce'.includes(q)));
-        const matchLga = b.lga ? b.lga.toLowerCase().includes(q) : false;
-        const matchAddr = b.address.toLowerCase().includes(q);
-        const matchTags = b.tags ? b.tags.some((t) => t.toLowerCase().includes(q)) : false;
-        const matchDesc = b.description ? b.description.toLowerCase().includes(q) : false;
+          (stLower === 'kano' && 'centre of commerce'.includes(q));
 
-        if (!matchName && !matchCat && !matchState && !matchLga && !matchAddr && !matchTags && !matchDesc) {
+        if (!matchState && !searchTextOf(b).includes(q)) {
           return false;
         }
       }

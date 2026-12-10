@@ -1,0 +1,160 @@
+/*
+ * NaijaPages design tokens.
+ *
+ * Identity: "atlas at night". Adire indigo and brass (Benin bronze) with Cotton ivory type and
+ * a jade used only for actions and status, never as wallpaper.
+ *
+ * The existing components are written against Tailwind's `slate`, `emerald` and `amber` scales
+ * (over 3,000 usages). Rather than hand-editing every file, those three scales are re-pointed at the
+ * Ink, Jade and Brass palettes below, so every modal, form and admin screen inherits the identity.
+ * New code can use either name (`bg-jade-600` and `bg-emerald-600` are the same colour).
+ */
+
+/* Tailwind v4 follows the OS setting by default. The app has its own switch, so key dark mode off the `.dark` class. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  /* ---- Typefaces ---------------------------------------------------------------------------------------------
+   * Both are OFL, self-hosted via @fontsource, and cover the Naira sign and the Yoruba/Igbo letters the
+   * directory shows in business names (checked glyph-by-glyph; most fashionable display faces fail this). */
+  --font-sans: 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-display: 'Fraunces Variable', 'Fraunces', 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+
+  /* Calmer weights: the old UI shouted in 800/900. The variable font makes in-between weights free. */
+  --font-weight-bold: 650;
+  --font-weight-extrabold: 700;
+  --font-weight-black: 740;
+
+  /* ---- Ink: cool indigo-tinted neutrals (replaces slate) ---------------------------------------------------- */
+  --color-ink-50: #f6f7fb;
+  --color-ink-100: #eceef6;
+  --color-ink-200: #dce0ee;
+  --color-ink-300: #c2c8de;
+  --color-ink-400: #838cad;
+  --color-ink-500: #667092;
+  --color-ink-600: #4a5378;
+  --color-ink-700: #363e5e;
+  --color-ink-800: #1f2744;
+  --color-ink-900: #121933;
+  --color-ink-950: #0a1022;
+
+  /* ---- Jade: actions, verified, "has listings" (replaces emerald) ------------------------------------------- */
+  --color-jade-50: #eefaf5;
+  --color-jade-100: #d5f3e7;
+  --color-jade-200: #aee7d0;
+  --color-jade-300: #79d4b2;
+  --color-jade-400: #3dbc93;
+  --color-jade-500: #1ba17b;
+  --color-jade-600: #0d7d5d;
+  --color-jade-700: #0a6650;
+  --color-jade-800: #0a5240;
+  --color-jade-900: #09402f;
+  --color-jade-950: #04271e;
+
+  /* ---- Brass: the single accent. Hover, selection, the one primary call to action (replaces amber) ---------- */
+  --color-brass-50: #fbf6e9;
+  --color-brass-100: #f5e9c6;
+  --color-brass-200: #edd595;
+  --color-brass-300: #e5c068;
+  --color-brass-400: #dcab45;
+  --color-brass-500: #c8932e;
+  --color-brass-600: #a97623;
+  --color-brass-700: #865b1e;
+  --color-brass-800: #6b481d;
+  --color-brass-900: #583b1c;
+  --color-brass-950: #321f0c;
+
+  /* ---- Adire: the indigo of the map stage, lighter steps for surfaces floating over it ---------------------- */
+  --color-adire-700: #26356f;
+  --color-adire-800: #1b2757;
+  --color-adire-900: #131c42;
+
+  --color-ivory: #f2ecdf;
+
+  /* Re-point the scales the existing components already use. */
+  --color-slate-50: var(--color-ink-50);
+  --color-slate-100: var(--color-ink-100);
+  --color-slate-200: var(--color-ink-200);
+  --color-slate-300: var(--color-ink-300);
+  --color-slate-400: var(--color-ink-400);
+  --color-slate-500: var(--color-ink-500);
+  --color-slate-600: var(--color-ink-600);
+  --color-slate-700: var(--color-ink-700);
+  --color-slate-800: var(--color-ink-800);
+  --color-slate-900: var(--color-ink-900);
+  --color-slate-950: var(--color-ink-950);
+
+  --color-emerald-50: var(--color-jade-50);
+  --color-emerald-100: var(--color-jade-100);
+  --color-emerald-200: var(--color-jade-200);
+  --color-emerald-300: var(--color-jade-300);
+  --color-emerald-400: var(--color-jade-400);
+  --color-emerald-500: var(--color-jade-500);
+  --color-emerald-600: var(--color-jade-600);
+  --color-emerald-700: var(--color-jade-700);
+  --color-emerald-800: var(--color-jade-800);
+  --color-emerald-900: var(--color-jade-900);
+  --color-emerald-950: var(--color-jade-950);
+
+  --color-amber-50: var(--color-brass-50);
+  --color-amber-100: var(--color-brass-100);
+  --color-amber-200: var(--color-brass-200);
+  --color-amber-300: var(--color-brass-300);
+  --color-amber-400: var(--color-brass-400);
+  --color-amber-500: var(--color-brass-500);
+  --color-amber-600: var(--color-brass-600);
+  --color-amber-700: var(--color-brass-700);
+  --color-amber-800: var(--color-brass-800);
+  --color-amber-900: var(--color-brass-900);
+  --color-amber-950: var(--color-brass-950);
+
+  /* ---- Shape: a slightly softer, consistent radius scale ----------------------------------------------------- */
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 1rem;
+  --radius-2xl: 1.25rem;
+  --radius-3xl: 1.75rem;
+
+  /* ---- Elevation: indigo-tinted, never pure black. Used for floating layers, not on every card ------------- */
+  --shadow-xs: 0 1px 2px 0 rgb(10 16 34 / 0.05);
+  --shadow-sm: 0 1px 2px rgb(10 16 34 / 0.06), 0 1px 3px rgb(10 16 34 / 0.07);
+  --shadow-md: 0 4px 10px -2px rgb(10 16 34 / 0.09), 0 2px 4px -2px rgb(10 16 34 / 0.06);
+  --shadow-lg: 0 14px 30px -10px rgb(10 16 34 / 0.18), 0 4px 10px -4px rgb(10 16 34 / 0.08);
+  --shadow-xl: 0 26px 52px -14px rgb(10 16 34 / 0.26), 0 8px 18px -8px rgb(10 16 34 / 0.1);
+  --shadow-2xl: 0 44px 90px -24px rgb(10 16 34 / 0.4);
+
+  /* ---- Motion ------------------------------------------------------------------------------------------------- */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-soft: cubic-bezier(0.22, 0.61, 0.36, 1);
+
+  --animate-fade-in: fade-in 0.24s var(--ease-soft) both;
+  --animate-sheet-up: sheet-up 0.32s var(--ease-out-expo) both;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes sheet-up {
+    from {
+      opacity: 0;
+      transform: translateY(16px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes shimmer {
+    to {
+      background-position-x: -200%;
+    }
+  }
+}
