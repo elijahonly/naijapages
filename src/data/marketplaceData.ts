@@ -18,6 +18,23 @@ export const MARKETPLACE_CATEGORIES: {
   { key: 'Services', label: 'Services & Artisans', emoji: '🛠️', description: 'Electricians, Mechanics, Tailoring, Logistics' },
 ];
 
+/** URL-safe name for a marketplace category, for links such as `/marketplace?category=phones-tablets`. */
+export function marketplaceCategorySlug(key: string): string {
+  return key
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/** The category a `?category=` value names (by its slug or its full name), or null for anything else. */
+export function marketplaceCategoryFromParam(value: string | null | undefined): MarketplaceCategory | null {
+  if (!value) return null;
+  const slug = marketplaceCategorySlug(value);
+  if (!slug) return null;
+  const hit = MARKETPLACE_CATEGORIES.find((c) => c.key !== 'All' && marketplaceCategorySlug(c.key) === slug);
+  return hit ? (hit.key as MarketplaceCategory) : null;
+}
+
 /**
  * Marketplace ads are loaded exclusively from Cloudflare D1 (`/api/v1/marketplace/ads` & `/api/v1/directory/bootstrap`).
  * No demonstration or placeholder advertisements are bundled in the frontend.

@@ -51,6 +51,8 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
   const [mode, setMode] = useState<'svg' | 'webgl'>('svg');
   /** The poster is removed shortly after the 3D scene takes over; it comes back if 3D ever fails. */
   const [posterGone, setPosterGone] = useState(false);
+  /** 3D was planned but failed, so the SVG map is now the whole experience. */
+  const [fellBack, setFellBack] = useState(false);
   const [announcement, setAnnouncement] = useState('');
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -132,6 +134,7 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
       sceneRef.current = null;
       projectRef.current = null;
       setMode('svg');
+      setFellBack(true);
     };
 
     const zoneOf = (key: string) => INFO_BY_KEY.get(key)?.zone;
@@ -282,6 +285,7 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
               onSelect={onSelect}
               onHover={setHoverKey}
               onProject={handleSvgProject}
+              decorated={!plan.use3d || fellBack}
             />
           </div>
         </div>
