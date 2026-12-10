@@ -211,7 +211,7 @@ const AuthDialog: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="bg-gradient-to-r from-emerald-600 via-emerald-700 to-teal-800 px-6 py-6 text-white relative">
+        <div className="bg-gradient-to-r from-ink-950 via-adire-900 to-adire-800 px-6 py-6 text-white relative">
           <button
             onClick={closeAuthModal}
             className="absolute top-4 right-4 p-1.5 text-white/80 hover:text-white rounded-full hover:bg-white/10 transition-colors"

@@ -19,6 +19,8 @@ Useful commands:
 
 - `npm run lint` — TypeScript type check for both frontend and `worker/`
 - `npm run cf:test` — unit and integration test suite (`tsx --test`)
+- `npm run test:web` — frontend unit tests (map geometry, router, search, SEO, sitemap)
+- `npm run geo:build` — regenerates the Nigeria boundary data used by the homepage map (see below)
 - `npm run build` — production Vite build into `dist/`
 - `npm run cf:validate` — production build + `wrangler deploy --env production --dry-run`
 - `npm run cf:db:migrate:local` — apply D1 migrations to the local development database
@@ -56,6 +58,27 @@ Every public business listing comes either from genuine member submissions or fr
 - **[docs/ADMIN_GUIDE.md](docs/ADMIN_GUIDE.md)** — moderation workflows (approving/verifying businesses, moderating marketplace ads, handling reports and ownership claims, managing members/admins, and editing site settings).
 - **[docs/business-discovery/architecture-and-operations.md](docs/business-discovery/architecture-and-operations.md)** — operating the nationwide discovery bot, approving sources, reviewing candidates, monitoring closures, and pausing/recovering jobs.
 - **[docs/SECURITY.md](docs/SECURITY.md)** — security architecture and production hardening checklist.
+- **[docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)** — colours, type, components, motion and accessibility defaults of the redesigned public site.
+
+## 5. The homepage map
+
+The homepage centrepiece is an interactive 3D map of Nigeria's 36 states and the FCT. It is drawn with Three.js, loaded
+as a separate chunk only after the page is idle, and always sits on top of a real SVG map so the page is complete before
+(or without) WebGL. The SVG map is the fallback when WebGL is unavailable or its context is lost, and it is what visitors
+get by default when save-data is on, a software rasteriser is detected or the device is very low-end. Visitors who prefer
+reduced motion still get the 3D map, without the intro and idle animation. Arrow keys move between neighbouring states,
+Enter selects, Escape clears; Ctrl/Cmd + scroll zooms (plain scrolling is never captured).
+
+- **Boundaries** come from Natural Earth 1:10m Admin-1 (public domain), pinned to an exact upstream commit.
+  `npm run geo:build` re-downloads that file and rewrites `src/data/geo/nigeriaStates.json`, the logo outline and the favicon.
+  Borders are approximate at 1:10m (small states can differ from official areas by a few percent to ~25%); the map is a
+  navigation aid, not a survey.
+- **Numbers on the map are real.** State cards show counts computed from the directory data that is actually loaded;
+  nothing is invented, and states with no listings say so.
+- **Debug / testing:** append `?atlas=svg|low|medium|high` to force a renderer or quality tier.
+- **SEO:** `vite build` also writes `sitemap.xml` and `robots.txt` (state, category and static pages). Set
+  `VITE_SITE_URL` to your production origin (default `https://naijapages.ng`) so canonical URLs, Open Graph tags and
+  the sitemap point at the right host.
 
 ## Project layout
 
@@ -68,9 +91,14 @@ worker/
 docs/
   business-discovery/      Discovery architecture, OSM ODbL notes, and documented rollback SQL
 src/
-  App.tsx, Root.tsx        Public site + hash router (#/, #/marketplace, #/about, #/contact, #/admin)
-  pages/                   About and Contact pages
-  components/              Public UI (cards, modals, QR generator, search, header, footer)
+  App.tsx, Root.tsx        Public shell + router. Public pages use clean paths (/explore, /states/:key, /categories/:key,
+                           /marketplace, /about, /contact); the admin console stays on the hash route /#/admin
+  pages/                   Home, Explore, States, Marketplace, About, Contact, Not found
+  components/              Public UI (cards, modals, QR generator, header, footer)
+    map/                   The 3D Nigeria atlas (Three.js, lazy-loaded) and its SVG fallback
+    home/ search/ explore/ layout/ ui/   Homepage sections, search, filters, shell and design-system primitives
+  styles/                  Design tokens (theme.css) and base styles (base.css)
+  data/geo/                Generated state boundary data for the map (nigeriaStates.json)
   context/                 Auth (Better Auth session & roles) and DataContext (Cloudflare D1 bootstrap)
   services/                Directory filtering/sorting and API write helpers
   lib/                     config, security validation, QR code utilities, daily-pick engine, router

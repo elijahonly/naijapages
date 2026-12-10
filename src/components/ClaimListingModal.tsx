@@ -105,7 +105,7 @@ const ClaimForm: React.FC<ClaimListingModalProps & { business: Business }> = ({ 
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="bg-gradient-to-r from-emerald-800 to-teal-800 text-white p-5 flex items-center justify-between shrink-0">
+        <div className="bg-gradient-to-r from-ink-950 to-adire-800 text-white p-5 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center">
               <ShieldCheck className="w-5 h-5 text-emerald-300" />

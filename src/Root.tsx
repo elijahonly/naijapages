@@ -26,7 +26,7 @@ export default function Root() {
 
   return (
     <DataProvider>
-      <App route={route} />
+      <App />
     </DataProvider>
   );
 }

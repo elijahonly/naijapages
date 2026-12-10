@@ -135,7 +135,7 @@ const MySubmissionsPanel: React.FC<Props> = ({ onClose, onListBusiness, onPostAd
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-labelledby="mysub-title" className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 w-full max-w-2xl max-h-[88vh] rounded-2xl shadow-2xl overflow-hidden flex flex-col" onClick={(e) => e.stopPropagation()}>
-        <div className="bg-gradient-to-r from-emerald-800 to-teal-800 text-white px-5 py-4 flex items-center justify-between shrink-0">
+        <div className="bg-gradient-to-r from-ink-950 to-adire-800 text-white px-5 py-4 flex items-center justify-between shrink-0">
           <div>
             <h2 id="mysub-title" className="font-extrabold text-lg">My Submissions</h2>
             <p className="text-xs text-emerald-100">Track your listings, ads and ownership claims.</p>

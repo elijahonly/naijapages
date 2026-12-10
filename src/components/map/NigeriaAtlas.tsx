@@ -1,0 +1,366 @@
+import { LocateFixed, Minus, Plus } from 'lucide-react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { loadNigeriaGeo, type NigeriaGeo } from '../../data/geo/nigeriaGeo';
+import { STATES_DATA, ZONES } from '../../data/nigeriaData';
+import { usePrefersReducedMotion } from '../../hooks/useMediaQuery';
+import { cn } from '../../lib/cn';
+import { ARROW_DIRECTIONS, nearestInDirection } from './atlasNavigation';
+import { detectAtlasPlan } from './atlasSupport';
+import type { AtlasQuality, StateStat } from './atlasTypes';
+import { NigeriaMapSvg } from './NigeriaMapSvg';
+import type { AtlasScene } from './atlasScene';
+
+const INFO_BY_KEY = new Map(STATES_DATA.map((s) => [s.key, s]));
+
+export interface NigeriaAtlasProps {
+  stats: ReadonlyMap<string, StateStat>;
+  selectedKey: string | null;
+  onSelect: (key: string | null) => void;
+  /** Fraction of the width to shift the map right, leaving room for text on wide layouts. */
+  layoutOffset?: number;
+  className?: string;
+}
+
+const countText = (stat: StateStat | undefined) =>
+  stat && stat.count > 0 ? `${stat.count} ${stat.count === 1 ? 'business' : 'businesses'} listed` : 'No businesses listed yet';
+
+/** Runs `fn` once the browser is idle (or soon after), so loading 3D never competes with first paint. */
+function whenIdle(fn: () => void): () => void {
+  if (typeof window.requestIdleCallback === 'function') {
+    const id = window.requestIdleCallback(fn, { timeout: 1500 });
+    return () => window.cancelIdleCallback(id);
+  }
+  const id = window.setTimeout(fn, 250);
+  return () => window.clearTimeout(id);
+}
+
+/**
+ * The homepage map. The SVG relief paints as soon as the boundary data arrives; on capable devices it is then
+ * replaced by the interactive 3D scene (loaded lazily). If 3D is unavailable, slow, or fails, the SVG map stays
+ * and everything still works. Keyboard and screen-reader users get arrow-key navigation and spoken announcements.
+ */
+export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, className }: NigeriaAtlasProps) {
+  const descId = useId();
+  const reducedMotion = usePrefersReducedMotion();
+  const plan = useMemo(() => (typeof window === 'undefined' ? { use3d: false, quality: 'low' as AtlasQuality, forced: false } : detectAtlasPlan(window.location.search)), []);
+
+  const [geo, setGeo] = useState<NigeriaGeo | null>(null);
+  const [geoFailed, setGeoFailed] = useState(false);
+  const [hoverKey, setHoverKey] = useState<string | null>(null);
+  const [kbKey, setKbKey] = useState<string | null>(null);
+  const [mode, setMode] = useState<'svg' | 'webgl'>('svg');
+  /** The poster is removed shortly after the 3D scene takes over; it comes back if 3D ever fails. */
+  const [posterGone, setPosterGone] = useState(false);
+  const [announcement, setAnnouncement] = useState('');
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const sceneRef = useRef<AtlasScene | null>(null);
+  const projectRef = useRef<((key: string) => { x: number; y: number } | null) | null>(null);
+  const hoverLabelRef = useRef<HTMLDivElement>(null);
+  const selectedLabelRef = useRef<HTMLDivElement>(null);
+
+  // Latest values for callbacks that outlive a render (the scene is created once).
+  const live = useRef({ stats, selectedKey, onSelect, layoutOffset, reducedMotion, mode, active: null as string | null });
+  live.current = { stats, selectedKey, onSelect, layoutOffset, reducedMotion, mode, active: kbKey ?? hoverKey };
+
+  useEffect(() => {
+    let cancelled = false;
+    loadNigeriaGeo()
+      .then((g) => !cancelled && setGeo(g))
+      .catch(() => !cancelled && setGeoFailed(true));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // ---- Labels: React owns their text, the renderer owns their position ------------------------------------------
+  const placeLabels = useCallback(() => {
+    const { selectedKey: sel, active } = live.current;
+    const place = (el: HTMLElement | null, key: string | null) => {
+      if (!el) return;
+      const p = key ? projectRef.current?.(key) : null;
+      if (!p) {
+        el.style.opacity = '0';
+        return;
+      }
+      el.style.opacity = '1';
+      el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0) translate(-50%, -100%)`;
+    };
+    place(hoverLabelRef.current, active && active !== sel ? active : null);
+    place(selectedLabelRef.current, sel);
+  }, []);
+
+  useLayoutEffect(() => {
+    placeLabels();
+  }, [placeLabels, hoverKey, kbKey, selectedKey, geo, mode]);
+
+  const handleSvgProject = useCallback(
+    (project: (key: string) => { x: number; y: number } | null) => {
+      if (live.current.mode !== 'svg') return;
+      projectRef.current = project;
+      placeLabels();
+    },
+    [placeLabels],
+  );
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || mode !== 'svg') return;
+    const ro = new ResizeObserver(placeLabels);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [mode, placeLabels]);
+
+  // ---- 3D upgrade -----------------------------------------------------------------------------------------------
+  useEffect(() => {
+    if (!geo || !plan.use3d) return;
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+    if (!canvas || !container) return;
+
+    let cancelled = false;
+    let scene: AtlasScene | null = null;
+    let ro: ResizeObserver | null = null;
+    let io: IntersectionObserver | null = null;
+    let revealed = false;
+
+    const fallBack = (why: unknown) => {
+      if (why) console.warn('[atlas] 3D unavailable, using the 2D map.', why);
+      scene?.dispose();
+      scene = null;
+      sceneRef.current = null;
+      projectRef.current = null;
+      setMode('svg');
+    };
+
+    const zoneOf = (key: string) => INFO_BY_KEY.get(key)?.zone;
+
+    const boot = async () => {
+      try {
+        const { AtlasScene: Scene } = await import('./atlasScene');
+        if (cancelled) return;
+        const created = new Scene({
+          canvas,
+          geo,
+          quality: plan.quality,
+          adaptive: !plan.forced,
+          reducedMotion: live.current.reducedMotion,
+          zoneOf,
+          onHover: setHoverKey,
+          onSelect: (key) => live.current.onSelect(key),
+          onRendered: () => {
+            placeLabels();
+            if (!revealed) {
+              revealed = true;
+              setMode('webgl');
+            }
+          },
+          onContextLost: () => fallBack('WebGL context lost'),
+        });
+        scene = created;
+        sceneRef.current = created;
+        projectRef.current = (key) => created.project(key);
+        created.setStats(live.current.stats);
+        created.setLayout(live.current.layoutOffset);
+        created.setSelected(live.current.selectedKey);
+        const rect = container.getBoundingClientRect();
+        created.setSize(rect.width, rect.height);
+
+        ro = new ResizeObserver(([entry]) => created.setSize(entry.contentRect.width, entry.contentRect.height));
+        ro.observe(container);
+        io = new IntersectionObserver(([entry]) => created.setActive(entry.isIntersecting && !document.hidden), { threshold: 0.01 });
+        io.observe(container);
+      } catch (err) {
+        if (!cancelled) fallBack(err);
+      }
+    };
+
+    const onVisibility = () => scene?.setActive(!document.hidden);
+    document.addEventListener('visibilitychange', onVisibility);
+    const cancelIdle = whenIdle(boot);
+
+    return () => {
+      cancelled = true;
+      cancelIdle();
+      document.removeEventListener('visibilitychange', onVisibility);
+      ro?.disconnect();
+      io?.disconnect();
+      scene?.dispose();
+      sceneRef.current = null;
+      projectRef.current = null;
+    };
+  }, [geo, plan, placeLabels]);
+
+  useEffect(() => {
+    if (mode !== 'webgl') {
+      setPosterGone(false);
+      return;
+    }
+    const t = window.setTimeout(() => setPosterGone(true), 700);
+    return () => window.clearTimeout(t);
+  }, [mode]);
+
+  useEffect(() => void sceneRef.current?.setStats(stats), [stats]);
+  useEffect(() => void sceneRef.current?.setSelected(selectedKey), [selectedKey, mode]);
+  useEffect(() => void sceneRef.current?.setFocus(kbKey), [kbKey]);
+  useEffect(() => void sceneRef.current?.setLayout(layoutOffset), [layoutOffset]);
+  useEffect(() => void sceneRef.current?.setReducedMotion(reducedMotion), [reducedMotion]);
+
+  // ---- Screen-reader announcements ------------------------------------------------------------------------------
+  useEffect(() => {
+    if (!kbKey) return;
+    const info = INFO_BY_KEY.get(kbKey);
+    if (info) setAnnouncement(`${info.name}, ${ZONES[info.zone].name}. ${countText(stats.get(kbKey))}. Press Enter to select.`);
+  }, [kbKey, stats]);
+
+  useEffect(() => {
+    const info = selectedKey ? INFO_BY_KEY.get(selectedKey) : null;
+    setAnnouncement(info ? `${info.name} selected. ${countText(stats.get(info.key))}.` : 'Showing all of Nigeria.');
+    // Only announce when the selection itself changes, not when counts refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedKey]);
+
+  // ---- Keyboard -------------------------------------------------------------------------------------------------
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!geo || e.target !== e.currentTarget) return;
+    const dir = ARROW_DIRECTIONS[e.key];
+    if (dir) {
+      e.preventDefault();
+      const from = kbKey ?? selectedKey;
+      setKbKey(from ? (nearestInDirection(geo.states, from, dir) ?? from) : 'fct');
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      if (kbKey) {
+        e.preventDefault();
+        onSelect(kbKey === selectedKey ? null : kbKey);
+        setKbKey(null); // the selection itself is now the highlight; Escape deselects in one press
+      }
+    } else if (e.key === 'Escape') {
+      if (kbKey) setKbKey(null);
+      else if (selectedKey) onSelect(null);
+    } else if (e.key === '+' || e.key === '=') sceneRef.current?.zoomBy(0.8);
+    else if (e.key === '-') sceneRef.current?.zoomBy(1.25);
+  };
+
+  const hoverInfo = hoverKey || kbKey ? INFO_BY_KEY.get((kbKey ?? hoverKey)!) : undefined;
+  const selectedInfo = selectedKey ? INFO_BY_KEY.get(selectedKey) : undefined;
+  const showHover = hoverInfo && hoverInfo.key !== selectedKey;
+  const ready3d = mode === 'webgl';
+
+  const labelClass =
+    'pointer-events-none absolute left-0 top-0 z-20 whitespace-nowrap rounded-xl px-3 py-1.5 text-ivory opacity-0 shadow-xl transition-opacity duration-200 ' +
+    'after:absolute after:left-1/2 after:top-full after:h-2 after:w-px after:-translate-x-1/2 after:bg-current';
+
+  return (
+    <div
+      ref={containerRef}
+      role="group"
+      tabIndex={0}
+      aria-roledescription="interactive map"
+      aria-label="Map of Nigeria's 36 states and the Federal Capital Territory"
+      aria-describedby={descId}
+      onKeyDown={onKeyDown}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setKbKey(null);
+      }}
+      onPointerMove={() => kbKey && setKbKey(null)}
+      className={cn('relative isolate rounded-3xl outline-none focus-visible:ring-2 focus-visible:ring-brass-400/80', className)}
+    >
+      <p id={descId} className="sr-only">
+        Use the arrow keys to move between states, Enter to select one, and Escape to return to the whole country. A full list of states is also available below the map.
+      </p>
+
+      {geo && !posterGone && (
+        <div className={cn('absolute inset-0 transition-[opacity,filter] duration-500', ready3d ? 'pointer-events-none opacity-0 blur-sm' : 'opacity-100')}>
+          {/* The entrance animation lives on an inner element so it can never override the crossfade above. */}
+          <div className={cn('h-full w-full', !reducedMotion && 'animate-fade-in')}>
+            <NigeriaMapSvg
+              geo={geo}
+              stats={stats}
+              selectedKey={selectedKey}
+              focusKey={kbKey}
+              onSelect={onSelect}
+              onHover={setHoverKey}
+              onProject={handleSvgProject}
+            />
+          </div>
+        </div>
+      )}
+
+      {plan.use3d && (
+        <canvas
+          ref={canvasRef}
+          aria-hidden="true"
+          className={cn('absolute inset-0 h-full w-full cursor-grab transition-opacity duration-500', ready3d ? 'opacity-100' : 'pointer-events-none opacity-0')}
+        />
+      )}
+
+      {geoFailed && (
+        <p className="absolute inset-0 grid place-items-center px-6 text-center text-sm text-ink-300">
+          The map could not be loaded. Pick a state from the list instead.
+        </p>
+      )}
+
+      <div ref={hoverLabelRef} aria-hidden="true" className={cn(labelClass, 'bg-ink-950/85 ring-1 ring-white/15 backdrop-blur')}>
+        {showHover && (
+          <>
+            <span className="type-subtitle block text-[1.05rem] leading-tight">{hoverInfo.name}</span>
+            <span className="block text-[11px] text-ink-300">{ZONES[hoverInfo.zone].name}</span>
+          </>
+        )}
+      </div>
+      <div ref={selectedLabelRef} aria-hidden="true" className={cn(labelClass, 'bg-brass-400 text-ink-950 ring-1 ring-brass-200/60')}>
+        {selectedInfo && (
+          <>
+            <span className="type-subtitle block text-[1.05rem] leading-tight">{selectedInfo.name}</span>
+            <span className="block text-[11px] text-ink-800">{ZONES[selectedInfo.zone].name}</span>
+          </>
+        )}
+      </div>
+
+      {geo && (
+        <div className="absolute bottom-3 right-3 z-30 flex flex-col gap-2 sm:bottom-4 sm:right-4">
+          {ready3d && (
+            <>
+              <MapButton label="Zoom in" onClick={() => sceneRef.current?.zoomBy(0.8)}>
+                <Plus className="h-4 w-4" />
+              </MapButton>
+              <MapButton label="Zoom out" onClick={() => sceneRef.current?.zoomBy(1.25)}>
+                <Minus className="h-4 w-4" />
+              </MapButton>
+            </>
+          )}
+          {(selectedKey || ready3d) && (
+            <MapButton
+              label={selectedKey ? 'Back to all of Nigeria' : 'Reset view'}
+              onClick={() => {
+                if (selectedKey) onSelect(null);
+                sceneRef.current?.resetView();
+              }}
+            >
+              <LocateFixed className="h-4 w-4" />
+            </MapButton>
+          )}
+        </div>
+      )}
+
+      <div role="status" aria-live="polite" className="sr-only">
+        {announcement}
+      </div>
+    </div>
+  );
+}
+
+function MapButton({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className="glass grid h-10 w-10 place-items-center rounded-full text-ivory transition hover:bg-white/15 active:scale-95"
+    >
+      {children}
+    </button>
+  );
+}

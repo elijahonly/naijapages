@@ -1,17 +1,12 @@
-@import "tailwindcss";
+/* Fonts are self-hosted (no third-party requests, cached with the app). Both include the Naira sign and Yoruba/Igbo letters. */
+@import '@fontsource-variable/fraunces/opsz.css';
+@import '@fontsource-variable/plus-jakarta-sans/wght.css';
 
-@layer base {
-  html {
-    scroll-behavior: smooth;
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  }
-}
+@import 'tailwindcss';
 
-/* Hide scrollbar for clean horizontal chips */
-.scrollbar-none::-webkit-scrollbar {
-  display: none;
-}
-.scrollbar-none {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
+/* Documentation quotes class names as examples; keep it out of Tailwind's source scan so it never generates CSS. */
+@source not "../docs";
+@source not "../README.md";
+
+@import './styles/theme.css';
+@import './styles/base.css';

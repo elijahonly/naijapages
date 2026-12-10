@@ -1,4 +1,4 @@
-import { Business, GeopoliticalZone, GeopoliticalZoneCode, StateInfo, EmergencyContact } from '../types';
+import type { Business, GeopoliticalZone, GeopoliticalZoneCode, StateInfo, EmergencyContact } from '../types';
 
 export const ZONES: Record<GeopoliticalZoneCode, GeopoliticalZone> = {
   SW: { code: 'SW', name: 'South West', color: '#2563eb', bgLight: '#eff6ff' },

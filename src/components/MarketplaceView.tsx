@@ -130,67 +130,36 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Marketplace Hero & Ticker Banner */}
-      <div className="relative rounded-2xl overflow-hidden bg-gradient-to-r from-emerald-800 via-emerald-700 to-teal-800 text-white p-5 sm:p-8 shadow-xl">
-        <div className="relative z-10 max-w-3xl space-y-3">
-          <div className="inline-flex items-center gap-2 bg-emerald-950/70 text-emerald-300 text-xs font-bold px-3 py-1 rounded-full border border-emerald-500/30">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-            <span>Nigerian Marketplace</span>
-            <span>•</span>
-            <span>Member Merchants &amp; Direct Sellers</span>
-          </div>
-
-          <h1 className="text-2xl sm:text-4xl font-black tracking-tight leading-tight">
-            Buy & Sell Directly Across Nigeria
-          </h1>
-
-          <p className="text-emerald-100 text-xs sm:text-sm max-w-xl">
-            Find Tokunbo cars, brand new gadgets, solar systems, agbada fashion, and real estate in Computer Village, Alaba, Banex, and nationwide.
-          </p>
-
-          {/* Quick CTA row */}
-          <div className="flex flex-wrap items-center gap-3 pt-2">
-            <button
-              onClick={onOpenPostAd}
-              className="flex items-center gap-2 bg-amber-400 hover:bg-amber-300 text-slate-900 font-black text-xs sm:text-sm px-5 py-2.5 rounded-xl shadow-lg transition-transform hover:scale-105 cursor-pointer"
-            >
-              <Plus className="w-4 h-4 stroke-[3]" />
-              <span>Post Free Ad / Sell Item</span>
-            </button>
-
-            <button
-              onClick={() => setShowSafetyModal(true)}
-              className="flex items-center gap-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold px-3.5 py-2.5 rounded-xl border border-white/20 transition-colors cursor-pointer"
-            >
-              <ShieldCheck className="w-4 h-4 text-emerald-300" />
-              <span>Safety Guidelines</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Decorative background watermark */}
-        <div className="absolute right-4 bottom-[-10px] opacity-10 text-9xl font-black select-none pointer-events-none hidden md:block">
-          ₦
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-ink-600 dark:text-ink-300">Buy and sell directly with members across Nigeria.</p>
+        <button
+          type="button"
+          onClick={() => setShowSafetyModal(true)}
+          className="inline-flex h-10 items-center gap-2 rounded-full px-4 text-sm font-semibold text-ink-800 ring-1 ring-inset ring-ink-200 transition-colors hover:bg-ink-100 dark:text-ink-100 dark:ring-ink-700 dark:hover:bg-ink-800"
+        >
+          <ShieldCheck className="h-4 w-4 text-jade-600" aria-hidden="true" />
+          Safety guidelines
+        </button>
       </div>
 
       {/* Categories Bar */}
-      <div className="bg-white dark:bg-slate-900 rounded-xl p-3 sm:p-4 border border-slate-200 dark:border-slate-800 shadow-xs">
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+      <div>
+        <div role="group" aria-label="Category" className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
           {MARKETPLACE_CATEGORIES.map((cat) => {
             const isActive = selectedCategory === cat.key;
             return (
               <button
                 key={cat.key}
+                type="button"
+                aria-pressed={isActive}
                 onClick={() => setSelectedCategory(cat.key)}
-                className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold whitespace-nowrap transition-all cursor-pointer ${
+                className={`inline-flex h-9 shrink-0 items-center rounded-full px-4 text-sm font-medium whitespace-nowrap transition-colors ${
                   isActive
-                    ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    ? 'bg-ink-900 text-white dark:bg-ivory dark:text-ink-950'
+                    : 'bg-white text-ink-700 ring-1 ring-inset ring-ink-200 hover:ring-ink-300 dark:bg-ink-900 dark:text-ink-200 dark:ring-ink-700'
                 }`}
               >
-                <span>{cat.emoji}</span>
-                <span>{cat.label}</span>
+                {cat.label}
               </button>
             );
           })}
@@ -223,10 +192,11 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
           {/* State Filter */}
           <div>
-            <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+            <label htmlFor="mp-state" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
               Location / State
             </label>
             <select
+              id="mp-state"
               value={selectedState}
               onChange={(e) => setSelectedState(e.target.value)}
               className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-slate-800 dark:text-slate-200 outline-none font-medium cursor-pointer"
@@ -240,10 +210,11 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
 
           {/* Condition Filter */}
           <div>
-            <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+            <label htmlFor="mp-condition" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
               Condition
             </label>
             <select
+              id="mp-condition"
               value={selectedCondition}
               onChange={(e) => setSelectedCondition(e.target.value)}
               className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-slate-800 dark:text-slate-200 outline-none font-medium cursor-pointer"
@@ -258,10 +229,11 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
 
           {/* Price Range */}
           <div>
-            <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+            <label htmlFor="mp-price" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
               Price Range
             </label>
             <select
+              id="mp-price"
               value={priceRange}
               onChange={(e) => setPriceRange(e.target.value)}
               className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-slate-800 dark:text-slate-200 outline-none font-medium cursor-pointer"
@@ -276,10 +248,11 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
 
           {/* Sort */}
           <div>
-            <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+            <label htmlFor="mp-sort" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
               Sort By
             </label>
             <select
+              id="mp-sort"
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as any)}
               className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-slate-800 dark:text-slate-200 outline-none font-medium cursor-pointer"

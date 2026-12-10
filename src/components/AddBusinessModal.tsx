@@ -434,7 +434,7 @@ const AddBusinessForm: React.FC<AddBusinessModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-900 text-white p-5 shrink-0 relative">
+        <div className="bg-gradient-to-r from-ink-950 via-adire-900 to-adire-800 text-white p-5 shrink-0 relative">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center border border-white/20 shadow-inner">

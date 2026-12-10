@@ -1,0 +1,1307 @@
+/**
+ * End-to-end integration & acceptance test suite (Phases 12 & 13, Acceptance Tests A–F)
+ * for the repaired & production-hardened NaijaPages Business Discovery, Verification,
+ * Deduplication, Controlled Publishing, Monitoring, and Operational Recovery system.
+ *
+ * Strictly zero live external HTTP calls: uses Miniflare local D1 with migrations 0001..0006,
+ * deterministic in-memory fetch fixtures, and an in-memory Cloudflare Queue harness.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { getPlatformProxy } from 'wrangler';
+import worker from './index';
+import {
+  acquireSourceRateLimitSlot,
+  createDiscoveryJob,
+  decideAdminReviewQueueItem,
+  enqueueDiscoveryJob,
+  ensureDefaultDiscoverySources,
+  ensureMonitoringRecord,
+  evaluateCandidateAuthenticity,
+  executeMonitoringCheck,
+  getAdminDiscoveryOverview,
+  handleDiscoveryQueueBatch,
+  handleDiscoveryScheduled,
+  ingestDiscoveredCandidates,
+  listAdminReviewQueue,
+  OSM_ATTRIBUTION,
+  osmSourceAdapter,
+  recoverAdminDiscoveryJobs,
+  recoverStaleRunningJobs,
+  recoverUndispatchedJobs,
+  registryFeedSourceAdapter,
+  releaseSourceRateLimitSlot,
+  selectDueMonitoringRecords,
+  updateDiscoveryBotSettings,
+  websiteStructuredSourceAdapter,
+} from './services/discovery';
+import { getBusinessById, listBusinesses } from './services/directoryService';
+import type {
+  Bindings,
+  DiscoveryQueueBatch,
+  DiscoveryQueueMessage,
+  DiscoveryQueueMessageItem,
+} from './types';
+
+const MIGRATION_FILES = [
+  'worker/migrations/0001_initial_schema.sql',
+  'worker/migrations/0002_phase4_relational_data.sql',
+  'worker/migrations/0003_phase5_r2_media.sql',
+  'worker/migrations/0004_business_discovery.sql',
+  'worker/migrations/0005_discovery_intelligence_monitoring.sql',
+  'worker/migrations/0006_discovery_production_hardening.sql',
+];
+
+const MIGRATION_SQLS = MIGRATION_FILES.map((file) =>
+  fs.readFileSync(path.resolve(process.cwd(), file), 'utf8'),
+);
+
+const ADMIN_ACTOR = {
+  id: 'usr_admin_e2e',
+  email: 'admin@naijapages.ng',
+  name: 'Platform Admin',
+  role: 'admin' as const,
+  emailVerified: true,
+};
+
+async function setupE2ED1(overrides: Partial<Bindings> = {}) {
+  const proxy = await getPlatformProxy<Bindings>({ environment: 'development', persist: false });
+  for (const sqlText of MIGRATION_SQLS) {
+    const statements = sqlText
+      .split(';')
+      .map((s) =>
+        s
+          .split('\n')
+          .filter((line) => !line.trimStart().startsWith('--'))
+          .join('\n')
+          .trim(),
+      )
+      .filter((s) => s && !/^PRAGMA/i.test(s));
+
+    for (const stmt of statements) {
+      await proxy.env.DB.prepare(stmt).run();
+    }
+  }
+
+  const sentMessages: DiscoveryQueueMessage[] = [];
+  let failNextSend = false;
+
+  const mockQueue = {
+    async send(body: DiscoveryQueueMessage) {
+      if (failNextSend) {
+        failNextSend = false;
+        throw new Error('Simulated Cloudflare Queue transient send failure');
+      }
+      sentMessages.push(body);
+    },
+    async sendBatch(items: Iterable<{ body: DiscoveryQueueMessage }>) {
+      for (const item of items) {
+        await mockQueue.send(item.body);
+      }
+    },
+  };
+
+  const env: Bindings = {
+    ...proxy.env,
+    APP_ENV: 'development',
+    APP_NAME: 'NaijaPages',
+    APP_URL: 'http://localhost:8787',
+    CORS_ORIGINS: 'http://localhost:3000,http://localhost:8787',
+    BETTER_AUTH_SECRET: 'e2e-test-secret-for-naijapages-discovery-32bytes!',
+    REQUIRE_VERIFIED_EMAIL: 'false',
+    DISCOVERY_ENABLED: 'true',
+    DISCOVERY_SCHEDULER_ENABLED: 'true',
+    DISCOVERY_DRY_RUN: 'false',
+    OSM_OVERPASS_URL: 'https://overpass.example.org/api/interpreter',
+    DISCOVERY_QUEUE: mockQueue as unknown as Bindings['DISCOVERY_QUEUE'],
+    ...overrides,
+  };
+
+  return {
+    env,
+    sentMessages,
+    failNextQueueSend: () => {
+      failNextSend = true;
+    },
+    dispose: () => proxy.dispose(),
+  };
+}
+
+function buildQueueBatch(messages: DiscoveryQueueMessage[], attempts = 1) {
+  const ackedIds: string[] = [];
+  const retriedIds: string[] = [];
+  const items: DiscoveryQueueMessageItem[] = messages.map((body, idx) => ({
+    id: `msg_${idx}_${body.jobId}`,
+    timestamp: new Date(),
+    body,
+    attempts,
+    ack() {
+      ackedIds.push(body.jobId);
+    },
+    retry() {
+      retriedIds.push(body.jobId);
+    },
+  }));
+
+  const batch: DiscoveryQueueBatch = {
+    queue: 'naijapages-discovery-dev',
+    messages: items,
+    ackAll() {
+      for (const m of messages) ackedIds.push(m.jobId);
+    },
+    retryAll() {
+      for (const m of messages) retriedIds.push(m.jobId);
+    },
+  };
+
+  return { batch, ackedIds, retriedIds };
+}
+
+function makeOverpassResponse(elements: Array<Record<string, unknown>>) {
+  return new Response(
+    JSON.stringify({
+      version: 0.6,
+      generator: 'Overpass API fixture',
+      osm3s: { timestamp_osm_base: '2026-11-20T01:00:00Z' },
+      elements,
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  );
+}
+
+// ============================================================================
+// ACCEPTANCE TEST A — COMPLETE DISCOVERY PIPELINE
+// Scheduler -> Queue -> OSM Adapter -> Atomic Candidate + Evidence -> Review Queue (Hidden from Public)
+// ============================================================================
+
+test('Acceptance Test A: Complete scheduled discovery -> queue -> OSM ingestion -> atomic evidence -> review queue (hidden from public)', async () => {
+  const ctx = await setupE2ED1();
+  const now = 1763600000000;
+
+  try {
+    await ensureDefaultDiscoverySources(ctx.env.DB, now);
+    await ctx.env.DB.prepare(
+      `UPDATE discovery_sources SET permission_status = 'approved', enabled = 1 WHERE id = 'openstreetmap_overpass'`,
+    ).run();
+
+    // 1. Cron scheduler creates a bounded cell job and enqueues it
+    const sched = await handleDiscoveryScheduled(
+      { cron: '0 1 * * *', scheduledTime: now },
+      ctx.env,
+      undefined,
+      { now },
+    );
+    assert.equal(sched.executed, true);
+    assert.equal(sched.createdJobIds.length, 1);
+    assert.equal(ctx.sentMessages.length, 1);
+
+    // 2. Queue consumer executes the job against a mocked Overpass API response
+    const osmFetch: typeof fetch = async () =>
+      makeOverpassResponse([
+        {
+          type: 'node',
+          id: 500101,
+          lat: 6.4531,
+          lon: 3.3958,
+          tags: {
+            name: 'Marina Heritage Pharmacy',
+            amenity: 'pharmacy',
+            'addr:street': '15 Broad Street, Marina',
+            'addr:city': 'Lagos',
+            phone: '0803 451 9920',
+            website: 'https://marinaheritagepharmacy.example.ng',
+            opening_hours: 'Mo-Sa 08:00-20:00',
+          },
+        },
+        {
+          // Unnamed element must be rejected cleanly without failing the batch
+          type: 'node',
+          id: 500102,
+          lat: 6.454,
+          lon: 3.396,
+          tags: { amenity: 'cafe' },
+        },
+      ]);
+
+    const { batch, ackedIds, retriedIds } = buildQueueBatch(ctx.sentMessages);
+    const consumeRes = await handleDiscoveryQueueBatch(batch, ctx.env, undefined, {
+      now: now + 5000,
+      fetchImpl: osmFetch,
+    });
+
+    assert.equal(consumeRes.results.length, 1);
+    assert.equal(consumeRes.results[0].outcome, 'completed');
+    assert.deepEqual(ackedIds, [sched.createdJobIds[0]]);
+    assert.equal(retriedIds.length, 0);
+
+    // 3. Candidate stored in discovered_businesses with attribution, licence, and verification notes
+    const cand = await ctx.env.DB.prepare(
+      `SELECT id, name, source_id, attribution_text, source_licence_url,
+              lifecycle_status, review_status, verification_status, confidence_score, verification_notes
+       FROM discovered_businesses WHERE source_record_id = 'node/500101'`,
+    ).first<{
+      id: string;
+      name: string;
+      source_id: string;
+      attribution_text: string;
+      source_licence_url: string;
+      lifecycle_status: string;
+      review_status: string;
+      verification_status: string;
+      confidence_score: number;
+      verification_notes: string | null;
+    }>();
+
+    assert.ok(cand, 'Candidate must be persisted in discovered_businesses');
+    assert.equal(cand.name, 'Marina Heritage Pharmacy');
+    assert.equal(cand.attribution_text, '© OpenStreetMap contributors');
+    assert.equal(cand.source_licence_url, 'https://www.openstreetmap.org/copyright');
+    assert.equal(cand.lifecycle_status, 'pending_admin_review');
+    assert.equal(cand.review_status, 'needs_review');
+    assert.notEqual(cand.verification_status, 'owner_verified');
+    assert.ok(cand.verification_notes, 'Verification rationale must be persisted');
+
+    // 4. Atomic evidence records persisted alongside candidate
+    const evCount = await ctx.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM business_evidence WHERE discovered_business_id = ?`,
+    )
+      .bind(cand.id)
+      .first<{ cnt: number }>();
+    assert.ok(Number(evCount?.cnt ?? 0) >= 1, 'Evidence must be stored atomically with candidate');
+
+    // 5. Idempotent bot_review_queue task exists
+    const reviewTasks = await listAdminReviewQueue(ctx.env.DB, { status: 'pending', limit: 20 });
+    assert.equal(reviewTasks.length, 1);
+    assert.equal(reviewTasks[0].discoveredBusinessId, cand.id);
+    assert.ok(reviewTasks[0].evidence.length >= 1);
+
+    // 6. Candidate is STRICTLY hidden from public directory search & detail lookup before approval
+    const publicSearch = await listBusinesses(ctx.env.DB, { q: 'Marina Heritage' });
+    assert.equal(publicSearch.items.length, 0, 'Unapproved candidate must NOT appear in public directory');
+    assert.equal(await getBusinessById(ctx.env.DB, cand.id), null);
+  } finally {
+    await ctx.dispose();
+  }
+});
+
+// ============================================================================
+// ACCEPTANCE TEST B — CROSS-SOURCE IDENTITY LINKING, CORROBORATION & BRANCH PROTECTION
+// ============================================================================
+
+test('Acceptance Test B: 3 independent sources raise corroboration & confidence, branches stay distinct, and same dataset_family is not double-counted', async () => {
+  const ctx = await setupE2ED1();
+  const now = 1763610000000;
+
+  try {
+    await ensureDefaultDiscoverySources(ctx.env.DB, now);
+    await ctx.env.DB.prepare(
+      `UPDATE discovery_sources SET permission_status = 'approved', enabled = 1`,
+    ).run();
+
+    // 1. Source 1: OpenStreetMap
+    await ingestDiscoveredCandidates(ctx.env.DB, {
+      attribution: OSM_ATTRIBUTION,
+      retrievedAt: now,
+      candidates: [
+        {
+          sourceRecordId: 'node/8801',
+          sourceRecordType: 'node',
+          sourceUrl: 'https://www.openstreetmap.org/node/8801',
+          name: 'Apex Diagnostics Centre',
+          normalizedName: 'apex diagnostics centre',
+          category: 'Health',
+          subcategory: 'clinic',
+          country: 'Nigeria',
+          state: 'Lagos',
+          lga: 'Ikeja',
+          city: 'Ikeja',
+          address: '42 Allen Avenue, Ikeja',
+          phone: '+234 803 881 4455',
+          secondaryPhone: null,
+          email: null,
+          website: 'https://apexdiagnostics.example.ng',
+          latitude: 6.6018,
+          longitude: 3.3515,
+          openingHours: 'Mo-Sa 08:00-18:00',
+          description: null,
+          rawSourceData: { id: 8801 },
+          normalizedData: { name: 'Apex Diagnostics Centre' },
+          identityHash: 'h_apex_osm',
+          confidenceScore: 0.72,
+          sourceTimestamp: now,
+          evidence: [
+            {
+              evidenceType: 'source_record',
+              fieldName: 'name',
+              evidenceValue: 'Apex Diagnostics Centre',
+              sourceUrl: 'https://www.openstreetmap.org/node/8801',
+              sourceRecordId: 'node/8801',
+              confidence: 0.75,
+            },
+          ],
+        },
+      ],
+    });
+
+    // 2. Source 2: Official Business Website (same business, Ikeja branch)
+    await ingestDiscoveredCandidates(ctx.env.DB, {
+      attribution: {
+        sourceId: 'official_website_structured',
+        sourceName: 'Official Business Websites (Structured Public Metadata)',
+        licenceName: 'Publicly Published First-Party Business Metadata',
+        licenceUrl: 'https://schema.org/LocalBusiness',
+        attributionText: 'Verified from official business website',
+      },
+      retrievedAt: now + 10_000,
+      candidates: [
+        {
+          sourceRecordId: 'web:apexdiagnostics.example.ng/ikeja',
+          sourceRecordType: 'website_jsonld',
+          sourceUrl: 'https://apexdiagnostics.example.ng',
+          name: 'Apex Diagnostics Centre',
+          normalizedName: 'apex diagnostics centre',
+          category: 'Health',
+          subcategory: 'clinic',
+          country: 'Nigeria',
+          state: 'Lagos',
+          lga: 'Ikeja',
+          city: 'Ikeja',
+          address: '42 Allen Avenue, Ikeja',
+          phone: '0803 881 4455',
+          secondaryPhone: null,
+          email: 'care@apexdiagnostics.example.ng',
+          website: 'https://apexdiagnostics.example.ng',
+          latitude: 6.6019,
+          longitude: 3.3516,
+          openingHours: 'Mo-Sa 08:00-18:00',
+          description: 'Medical diagnostics laboratory in Ikeja',
+          rawSourceData: { url: 'https://apexdiagnostics.example.ng' },
+          normalizedData: { name: 'Apex Diagnostics Centre' },
+          identityHash: 'h_apex_web',
+          confidenceScore: 0.82,
+          sourceTimestamp: now + 10_000,
+          evidence: [
+            {
+              evidenceType: 'website_check',
+              fieldName: 'website',
+              evidenceValue: 'https://apexdiagnostics.example.ng',
+              sourceUrl: 'https://apexdiagnostics.example.ng',
+              sourceRecordId: 'web:apexdiagnostics.example.ng/ikeja',
+              confidence: 0.85,
+            },
+          ],
+        },
+      ],
+    });
+
+    // 3. Source 3: Authorised Open Registry Feed (same business, Ikeja branch)
+    await ingestDiscoveredCandidates(ctx.env.DB, {
+      attribution: {
+        sourceId: 'authorised_open_registry',
+        sourceName: 'Authorised Open Business Registries & Chambers',
+        licenceName: 'Authorised Open Data Feed',
+        licenceUrl: 'https://opendatacommons.org/',
+        attributionText: 'Authorised open business registry feed',
+      },
+      retrievedAt: now + 20_000,
+      candidates: [
+        {
+          sourceRecordId: 'reg:lagos-8801',
+          sourceRecordType: 'registry_record',
+          sourceUrl: 'https://registry.example.ng/records/8801',
+          name: 'Apex Diagnostics Centre Ltd',
+          normalizedName: 'apex diagnostics centre',
+          category: 'Health',
+          subcategory: 'clinic',
+          country: 'Nigeria',
+          state: 'Lagos',
+          lga: 'Ikeja',
+          city: 'Ikeja',
+          address: '42 Allen Avenue, Ikeja',
+          phone: '+2348038814455',
+          secondaryPhone: null,
+          email: null,
+          website: 'https://apexdiagnostics.example.ng',
+          latitude: 6.6018,
+          longitude: 3.3515,
+          openingHours: null,
+          description: null,
+          rawSourceData: { id: 'lagos-8801' },
+          normalizedData: { name: 'Apex Diagnostics Centre Ltd' },
+          identityHash: 'h_apex_reg',
+          confidenceScore: 0.88,
+          sourceTimestamp: now + 20_000,
+          evidence: [
+            {
+              evidenceType: 'registry_match',
+              fieldName: 'registration',
+              evidenceValue: 'lagos-8801',
+              sourceUrl: 'https://registry.example.ng/records/8801',
+              sourceRecordId: 'reg:lagos-8801',
+              confidence: 0.9,
+            },
+          ],
+        },
+      ],
+    });
+
+    // All 3 source records preserved non-destructively!
+    const allApex = await ctx.env.DB.prepare(
+      `SELECT id, source_id, corroborating_source_count, confidence_score, verification_tier
+       FROM discovered_businesses WHERE normalized_name = 'apex diagnostics centre' ORDER BY created_at ASC`,
+    ).all<{
+      id: string;
+      source_id: string;
+      corroborating_source_count: number;
+      confidence_score: number;
+      verification_tier: string;
+    }>();
+    assert.equal(allApex.results.length, 3, 'Source records must never be destructively deleted');
+
+    const latestReg = allApex.results[2];
+    assert.equal(
+      latestReg.corroborating_source_count,
+      3,
+      '3rd independent source must see corroborating_source_count === 3 via durable identity links',
+    );
+    assert.ok(
+      latestReg.confidence_score >= 0.85,
+      `Expected corroborated confidence >= 0.85, got ${latestReg.confidence_score}`,
+    );
+
+    // Durable identity links persisted in business_identity_links
+    const linksRes = await ctx.env.DB.prepare(
+      `SELECT decision, resolution_status FROM business_identity_links`,
+    ).all<{ decision: string; resolution_status: string }>();
+    assert.ok(
+      linksRes.results.some(
+        (l) =>
+          l.decision === 'corroborating_source' ||
+          l.decision === 'exact_duplicate' ||
+          l.decision === 'likely_duplicate',
+      ),
+      'Cross-source identity links must be recorded durably',
+    );
+
+    // 4. Separate branch of Apex Diagnostics in Abuja -> classified as distinct_branch, NOT merged!
+    await ingestDiscoveredCandidates(ctx.env.DB, {
+      attribution: OSM_ATTRIBUTION,
+      retrievedAt: now + 30_000,
+      candidates: [
+        {
+          sourceRecordId: 'node/8802',
+          sourceRecordType: 'node',
+          sourceUrl: 'https://www.openstreetmap.org/node/8802',
+          name: 'Apex Diagnostics Centre',
+          normalizedName: 'apex diagnostics centre',
+          category: 'Health',
+          subcategory: 'clinic',
+          country: 'Nigeria',
+          state: 'FCT',
+          lga: 'Abuja Municipal',
+          city: 'Abuja',
+          address: '18 Gimbiya Street, Garki',
+          phone: '+234 809 770 1122',
+          secondaryPhone: null,
+          email: null,
+          website: 'https://apexdiagnostics.example.ng',
+          latitude: 9.0355,
+          longitude: 7.4951,
+          openingHours: null,
+          description: null,
+          rawSourceData: { id: 8802 },
+          normalizedData: { name: 'Apex Diagnostics Centre' },
+          identityHash: 'h_apex_abuja',
+          confidenceScore: 0.72,
+          sourceTimestamp: now + 30_000,
+          evidence: [],
+        },
+      ],
+    });
+
+    const branchLinks = await ctx.env.DB.prepare(
+      `SELECT decision, resolution_status FROM business_identity_links WHERE decision = 'distinct_branch'`,
+    ).all<{ decision: string; resolution_status: string }>();
+    assert.ok(branchLinks.results.length >= 1, 'Multi-branch business must be preserved as distinct_branch');
+    assert.equal(branchLinks.results[0].resolution_status, 'confirmed_distinct_branch');
+
+    // 5. Source independence check: two sources in the SAME dataset_family only count as 1 independent source
+    const sameFamilyEval = evaluateCandidateAuthenticity([
+      {
+        sourceId: 'osm_mirror_a',
+        datasetFamily: 'openstreetmap',
+        sourceType: 'open_data',
+        evidenceType: 'source_record',
+        isAddressCorroborated: true,
+      },
+      {
+        sourceId: 'osm_mirror_b',
+        datasetFamily: 'openstreetmap',
+        sourceType: 'open_data',
+        evidenceType: 'source_record',
+        isAddressCorroborated: true,
+      },
+    ]);
+    assert.equal(
+      sameFamilyEval.corroboratingSourceCount,
+      1,
+      'Mirror sources sharing dataset_family must NOT double-count as independent corroboration',
+    );
+  } finally {
+    await ctx.dispose();
+  }
+});
+
+// ============================================================================
+// ACCEPTANCE TEST C — HUMAN PUBLICATION TO REAL PUBLIC DIRECTORY + CONCURRENCY GUARD
+// ============================================================================
+
+test('Acceptance Test C: Admin approves candidate -> live in GET /api/v1/businesses with honest attribution & monitoring; concurrent second decision returns 409', async () => {
+  const ctx = await setupE2ED1();
+  const now = 1763620000000;
+
+  try {
+    await ensureDefaultDiscoverySources(ctx.env.DB, now);
+    await ctx.env.DB.prepare(
+      `UPDATE discovery_sources SET permission_status = 'approved', enabled = 1 WHERE id = 'openstreetmap_overpass'`,
+    ).run();
+
+    await ingestDiscoveredCandidates(ctx.env.DB, {
+      attribution: OSM_ATTRIBUTION,
+      retrievedAt: now,
+      candidates: [
+        {
+          sourceRecordId: 'node/7701',
+          sourceRecordType: 'node',
+          sourceUrl: 'https://www.openstreetmap.org/node/7701',
+          name: 'Enugu Coal City Bookshop',
+          normalizedName: 'enugu coal city bookshop',
+          category: 'Retail',
+          subcategory: 'books',
+          country: 'Nigeria',
+          state: 'Enugu',
+          lga: 'Enugu North',
+          city: 'Enugu',
+          address: '21 Okpara Avenue, Enugu',
+          phone: '+234 806 334 7810',
+          secondaryPhone: null,
+          email: null,
+          website: 'https://coalcitybooks.example.ng',
+          latitude: 6.4402,
+          longitude: 7.4943,
+          openingHours: 'Mo-Sa 09:00-18:00',
+          description: null,
+          rawSourceData: { id: 7701 },
+          normalizedData: { name: 'Enugu Coal City Bookshop' },
+          identityHash: 'h_enugu_bookshop',
+          confidenceScore: 0.78,
+          sourceTimestamp: now,
+          evidence: [],
+        },
+      ],
+    });
+
+    const queue = await listAdminReviewQueue(ctx.env.DB, { status: 'pending' });
+    assert.equal(queue.length, 1);
+    const reviewId = queue[0].id;
+    const candidateId = queue[0].discoveredBusinessId!;
+
+    // 1. Admin approves & publishes candidate
+    await decideAdminReviewQueueItem(ctx.env.DB, ADMIN_ACTOR, reviewId, {
+      action: 'approve_publish',
+      note: 'Verified phone and address against Enugu directory.',
+    });
+
+    // 2. Concurrent second admin attempt on already-decided review task -> 409 REVIEW_CONFLICT
+    await assert.rejects(
+      () =>
+        decideAdminReviewQueueItem(ctx.env.DB, ADMIN_ACTOR, reviewId, {
+          action: 'reject',
+          note: 'Stale concurrent click',
+        }),
+      (err: unknown) => {
+        const e = err as { status?: number; code?: string };
+        return e.status === 409 && e.code === 'REVIEW_CONFLICT';
+      },
+    );
+
+    // 3. Real HTTP call to public GET /api/v1/directory/businesses returns the published listing
+    const execCtx = {
+      waitUntil() {},
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+    const httpRes = await worker.fetch!(
+      new Request('http://localhost:8787/api/v1/directory/businesses?q=Coal+City+Bookshop'),
+      ctx.env,
+      execCtx,
+    );
+    assert.equal(httpRes.status, 200);
+    const body = (await httpRes.json()) as {
+      ok: boolean;
+      data: {
+        items: Array<{
+          id: string;
+          name: string;
+          isVerified: boolean;
+          originType?: string;
+          sourceAttribution?: string;
+        }>;
+      };
+    };
+    assert.equal(body.ok, true);
+    assert.equal(body.data.items.length, 1);
+    assert.equal(body.data.items[0].id, candidateId);
+    assert.equal(body.data.items[0].isVerified, false, 'Discovered business must NEVER get Owner Verified badge');
+    assert.equal(body.data.items[0].originType, 'bot_discovered');
+    assert.equal(body.data.items[0].sourceAttribution, '© OpenStreetMap contributors');
+
+    // 4. Monitoring record, change history, and audit log all exist
+    const monRow = await ctx.env.DB.prepare(
+      `SELECT id, health_status FROM business_monitoring WHERE discovered_business_id = ?`,
+    )
+      .bind(candidateId)
+      .first<{ id: string; health_status: string }>();
+    assert.equal(monRow?.health_status, 'healthy');
+
+    const histRow = await ctx.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM business_change_history WHERE discovered_business_id = ?`,
+    )
+      .bind(candidateId)
+      .first<{ cnt: number }>();
+    assert.ok(Number(histRow?.cnt ?? 0) >= 1);
+
+    const auditRow = await ctx.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM audit_log WHERE target_id = ?`,
+    )
+      .bind(reviewId)
+      .first<{ cnt: number }>();
+    assert.equal(Number(auditRow?.cnt ?? 0), 1);
+  } finally {
+    await ctx.dispose();
+  }
+});
+
+// ============================================================================
+// ACCEPTANCE TEST D — AUTOMATIC PUBLICATION POLICY (OFF BY DEFAULT, SAFE WHEN ENABLED)
+// ============================================================================
+
+test('Acceptance Test D: Auto-publish is OFF by default; when explicitly enabled, only clean multi-source high-confidence records auto-publish while conflicts & single-source remain queued', async () => {
+  const ctx = await setupE2ED1();
+  const now = 1763630000000;
+
+  try {
+    await ensureDefaultDiscoverySources(ctx.env.DB, now);
+    await ctx.env.DB.prepare(
+      `UPDATE discovery_sources SET permission_status = 'approved', enabled = 1`,
+    ).run();
+
+    // Verify default setting has autoPublishEnabled === false
+    const settingsBefore = await ctx.env.DB.prepare(
+      `SELECT auto_publish_enabled FROM discovery_bot_settings WHERE id = 'default'`,
+    ).first<{ auto_publish_enabled: number }>();
+    assert.equal(settingsBefore?.auto_publish_enabled, 0);
+
+    // 1. Even with 3 independent evidence signals, default auto_publish_enabled = 0 keeps candidate in review!
+    await ingestDiscoveredCandidates(ctx.env.DB, {
+      attribution: {
+        sourceId: 'authorised_open_registry',
+        sourceName: 'Authorised Open Business Registries & Chambers',
+        licenceName: 'Authorised Open Data Feed',
+        licenceUrl: 'https://opendatacommons.org/',
+        attributionText: 'Authorised open business registry feed',
+      },
+      retrievedAt: now,
+      candidates: [
+        {
+          sourceRecordId: 'reg:kaduna-default-off',
+          sourceRecordType: 'registry_record',
+          sourceUrl: 'https://registry.example.ng/kaduna-1',
+          name: 'Kaduna Agro Mills Ltd',
+          normalizedName: 'kaduna agro mills',
+          category: 'Agriculture',
+          subcategory: 'milling',
+          country: 'Nigeria',
+          state: 'Kaduna',
+          lga: 'Kaduna North',
+          city: 'Kaduna',
+          address: '10 Ahmadu Bello Way, Kaduna',
+          phone: '+234 803 221 9090',
+          secondaryPhone: null,
+          email: null,
+          website: 'https://kadunaagromills.example.ng',
+          latitude: 10.5264,
+          longitude: 7.4388,
+          openingHours: null,
+          description: null,
+          rawSourceData: { id: 'kaduna-1' },
+          normalizedData: { name: 'Kaduna Agro Mills Ltd' },
+          identityHash: 'h_kaduna_off',
+          confidenceScore: 0.92,
+          sourceTimestamp: now,
+          evidence: [
+            {
+              evidenceType: 'registry_match',
+              fieldName: 'registration',
+              evidenceValue: 'RC-991001',
+              confidence: 0.92,
+            },
+          ],
+        },
+      ],
+    });
+
+    const offRow = await ctx.env.DB.prepare(
+      `SELECT lifecycle_status FROM discovered_businesses WHERE source_record_id = 'reg:kaduna-default-off'`,
+    ).first<{ lifecycle_status: string }>();
+    assert.equal(
+      offRow?.lifecycle_status,
+      'pending_admin_review',
+      'With default auto_publish_enabled=0, candidates must NEVER auto-publish',
+    );
+
+    // 2. Admin explicitly enables auto_publish_enabled = true (threshold 0.85, min 2 sources)
+    await updateDiscoveryBotSettings(
+      ctx.env.DB,
+      { autoPublishEnabled: true, autoPublishMinConfidence: 0.85, autoPublishMinSources: 2 },
+      ADMIN_ACTOR.email,
+      now + 1000,
+    );
+
+    // 3. Single-source record MUST STILL go to review even when autoPublishEnabled = true
+    const singleSummary = await ingestDiscoveredCandidates(ctx.env.DB, {
+      attribution: OSM_ATTRIBUTION,
+      retrievedAt: now + 2000,
+      candidates: [
+        {
+          sourceRecordId: 'node/single-only',
+          sourceRecordType: 'node',
+          sourceUrl: 'https://www.openstreetmap.org/node/single-only',
+          name: 'Port Harcourt Marine Hardware',
+          normalizedName: 'port harcourt marine hardware',
+          category: 'Retail',
+          subcategory: 'hardware',
+          country: 'Nigeria',
+          state: 'Rivers',
+          lga: 'Port Harcourt',
+          city: 'Port Harcourt',
+          address: '5 Aba Road, Port Harcourt',
+          phone: '+234 805 612 3344',
+          secondaryPhone: null,
+          email: null,
+          website: null,
+          latitude: 4.8156,
+          longitude: 7.0498,
+          openingHours: null,
+          description: null,
+          rawSourceData: { id: 'single-only' },
+          normalizedData: { name: 'Port Harcourt Marine Hardware' },
+          identityHash: 'h_ph_single',
+          confidenceScore: 0.9,
+          sourceTimestamp: now + 2000,
+          evidence: [],
+        },
+      ],
+    });
+    assert.equal(singleSummary.autoPublishedCount, 0);
+    assert.equal(singleSummary.queuedForReviewCount, 1);
+
+    // 4. Multi-source clean candidate (3 independent sources, zero conflicts) -> auto-publishes safely!
+    // Pre-seed corroborating OSM + Website evidence for a candidate re-ingested from Registry Feed
+    await ingestDiscoveredCandidates(ctx.env.DB, {
+      attribution: {
+        sourceId: 'authorised_open_registry',
+        sourceName: 'Authorised Open Business Registries & Chambers',
+        licenceName: 'Authorised Open Data Feed',
+        licenceUrl: 'https://opendatacommons.org/',
+        attributionText: 'Authorised open business registry feed',
+      },
+      retrievedAt: now + 3000,
+      candidates: [
+        {
+          sourceRecordId: 'reg:ibadan-clean-01',
+          sourceRecordType: 'registry_record',
+          sourceUrl: 'https://registry.example.ng/ibadan-clean-01',
+          name: 'Ibadan University Press Bookshop',
+          normalizedName: 'ibadan university press bookshop',
+          category: 'Education',
+          subcategory: 'bookshop',
+          country: 'Nigeria',
+          state: 'Oyo',
+          lga: 'Ibadan North',
+          city: 'Ibadan',
+          address: '1 University Road, Ibadan',
+          phone: '+234 802 441 8899',
+          secondaryPhone: null,
+          email: 'sales@iupbookshop.example.ng',
+          website: 'https://iupbookshop.example.ng',
+          latitude: 7.4443,
+          longitude: 3.8995,
+          openingHours: 'Mo-Fr 08:00-17:00',
+          description: null,
+          rawSourceData: { id: 'ibadan-clean-01' },
+          normalizedData: { name: 'Ibadan University Press Bookshop' },
+          identityHash: 'h_iup_clean',
+          confidenceScore: 0.9,
+          sourceTimestamp: now + 3000,
+          evidence: [
+            {
+              evidenceType: 'registry_match',
+              fieldName: 'registration',
+              evidenceValue: 'RC-IUP-01',
+              confidence: 0.9,
+            },
+          ],
+        },
+      ],
+    });
+
+    // Attach 2 independent corroborating evidence rows (OSM + Website) and trigger re-ingestion update
+    const iupRow = await ctx.env.DB.prepare(
+      `SELECT id FROM discovered_businesses WHERE source_record_id = 'reg:ibadan-clean-01'`,
+    ).first<{ id: string }>();
+    assert.ok(iupRow?.id);
+
+    await ctx.env.DB.batch([
+      ctx.env.DB.prepare(
+        `INSERT INTO business_evidence (
+          id, discovered_business_id, source_id, evidence_type, field_name, evidence_value,
+          confidence, collected_at, created_at
+        ) VALUES ('ev_iup_osm', ?, 'openstreetmap_overpass', 'source_record', 'address', '1 University Road, Ibadan', 0.85, ?, ?)`,
+      ).bind(iupRow.id, now + 3500, now + 3500),
+      ctx.env.DB.prepare(
+        `INSERT INTO business_evidence (
+          id, discovered_business_id, source_id, evidence_type, field_name, evidence_value,
+          confidence, collected_at, created_at
+        ) VALUES ('ev_iup_web', ?, 'official_website_structured', 'website_check', 'website', 'https://iupbookshop.example.ng', 0.9, ?, ?)`,
+      ).bind(iupRow.id, now + 3600, now + 3600),
+    ]);
+
+    const autoPubSummary = await ingestDiscoveredCandidates(ctx.env.DB, {
+      attribution: {
+        sourceId: 'authorised_open_registry',
+        sourceName: 'Authorised Open Business Registries & Chambers',
+        licenceName: 'Authorised Open Data Feed',
+        licenceUrl: 'https://opendatacommons.org/',
+        attributionText: 'Authorised open business registry feed',
+      },
+      retrievedAt: now + 4000,
+      candidates: [
+        {
+          sourceRecordId: 'reg:ibadan-clean-01',
+          sourceRecordType: 'registry_record',
+          sourceUrl: 'https://registry.example.ng/ibadan-clean-01',
+          name: 'Ibadan University Press Bookshop',
+          normalizedName: 'ibadan university press bookshop',
+          category: 'Education',
+          subcategory: 'bookshop',
+          country: 'Nigeria',
+          state: 'Oyo',
+          lga: 'Ibadan North',
+          city: 'Ibadan',
+          address: '1 University Road, Ibadan',
+          phone: '+234 802 441 8899',
+          secondaryPhone: null,
+          email: 'sales@iupbookshop.example.ng',
+          website: 'https://iupbookshop.example.ng',
+          latitude: 7.4443,
+          longitude: 3.8995,
+          openingHours: 'Mo-Fr 08:00-17:00',
+          description: 'Academic and general books',
+          rawSourceData: { id: 'ibadan-clean-01', rev: 2 },
+          normalizedData: { name: 'Ibadan University Press Bookshop' },
+          identityHash: 'h_iup_clean',
+          confidenceScore: 0.92,
+          sourceTimestamp: now + 4000,
+          evidence: [],
+        },
+      ],
+    });
+
+    assert.equal(autoPubSummary.autoPublishedCount, 1);
+
+    const publishedIup = await getBusinessById(ctx.env.DB, iupRow.id);
+    assert.ok(publishedIup, 'Auto-published multi-source business must appear in public directory');
+    assert.equal(publishedIup.isVerified, false, 'Auto-published business must NEVER be Owner Verified');
+
+    const iupMon = await ctx.env.DB.prepare(
+      `SELECT health_status FROM business_monitoring WHERE discovered_business_id = ?`,
+    )
+      .bind(iupRow.id)
+      .first<{ health_status: string }>();
+    assert.equal(iupMon?.health_status, 'healthy', 'Auto-published listing must be auto-enrolled in monitoring');
+  } finally {
+    await ctx.dispose();
+  }
+});
+
+// ============================================================================
+// ACCEPTANCE TEST E — SCHEDULED AUTOMATED BUSINESS MONITORING
+// Outage Protection -> Relocation -> Corroborated Closure -> No Silent Revival -> Explicit Restore
+// ============================================================================
+
+test('Acceptance Test E: Scheduled monitoring locks due records, protects against false closures, detects relocations, archives corroborated closures, and blocks silent auto-revival', async () => {
+  const ctx = await setupE2ED1();
+  const now = 1763640000000;
+
+  try {
+    await ensureDefaultDiscoverySources(ctx.env.DB, now);
+    // Pause discovery sweeps so scheduler runs ONLY monitoring checks in this test
+    await updateDiscoveryBotSettings(
+      ctx.env.DB,
+      { discoveryPaused: true, monitoringPaused: false, closureConfirmThreshold: 3 },
+      ADMIN_ACTOR.email,
+      now,
+    );
+
+    // Seed a published discovered listing with an official website
+    await ctx.env.DB.prepare(
+      `INSERT INTO discovered_businesses (
+        id, source_id, source_record_id, name, normalized_name, category, state, lga, address,
+        phone, website, confidence_score, verification_status, review_status, lifecycle_status,
+        verification_tier, attribution_text, first_seen_at, last_seen_at, created_at, updated_at
+      ) VALUES (
+        'disc_mon_e2e', 'openstreetmap_overpass', 'node/6601', 'Abeokuta Heritage Bakery', 'abeokuta heritage bakery',
+        'Food', 'Ogun', 'Abeokuta South', '12 Lalubu Street, Oke-Ilewo',
+        '+234 803 661 2200', 'https://abeokutabakery.example.ng',
+        0.85, 'source_corroborated', 'approved', 'published', 'listing_verified',
+        '© OpenStreetMap contributors', ?, ?, ?, ?
+      )`,
+    )
+      .bind(now - 90 * 86_400_000, now - 35 * 86_400_000, now - 90 * 86_400_000, now - 35 * 86_400_000)
+      .run();
+
+    const monId = await ensureMonitoringRecord(ctx.env.DB, {
+      discoveredBusinessId: 'disc_mon_e2e',
+      now: now - 35 * 86_400_000,
+    });
+    // Force due now
+    await ctx.env.DB.prepare(`UPDATE business_monitoring SET next_check_at = ? WHERE id = ?`)
+      .bind(now - 60_000, monId)
+      .run();
+
+    // 1. Scheduler selects due record and creates a reverification monitoring job
+    const sched = await handleDiscoveryScheduled(
+      { cron: '0 1 * * *', scheduledTime: now },
+      ctx.env,
+      undefined,
+      { now },
+    );
+    assert.equal(sched.monitoringJobIds.length, 1);
+
+    // Concurrent due selection must return empty because atomic check_in_progress_until lock is held!
+    const concurrentDue = await selectDueMonitoringRecords(ctx.env.DB, { limit: 10, now: now + 1000 });
+    assert.equal(concurrentDue.length, 0, 'Locked monitoring record must not be double-selected');
+
+    // 2. Queue consumer runs check #1: temporary 503 outage -> watch, stays published!
+    const { batch: b1, ackedIds: ack1 } = buildQueueBatch(ctx.sentMessages);
+    const res1 = await handleDiscoveryQueueBatch(b1, ctx.env, undefined, {
+      now: now + 2000,
+      fetchImpl: async () => new Response('Service Unavailable', { status: 503 }),
+    });
+    assert.equal(res1.results[0].outcome, 'completed');
+    assert.deepEqual(ack1, [sched.monitoringJobIds[0]]);
+
+    const afterOutage1 = await ctx.env.DB.prepare(
+      `SELECT health_status, consecutive_failures, closure_signal_count, check_in_progress_until
+       FROM business_monitoring WHERE id = ?`,
+    )
+      .bind(monId)
+      .first<{
+        health_status: string;
+        consecutive_failures: number;
+        closure_signal_count: number;
+        check_in_progress_until: number | null;
+      }>();
+    assert.equal(afterOutage1?.health_status, 'watch');
+    assert.equal(afterOutage1?.consecutive_failures, 1);
+    assert.equal(afterOutage1?.check_in_progress_until, null, 'Monitoring lock must be released after execution');
+    assert.ok(await getBusinessById(ctx.env.DB, 'disc_mon_e2e'), 'Listing must remain public after 1st outage');
+
+    // 3. Repeated unreachable outages (5x) MUST stop at under_investigation and NEVER auto-archive!
+    for (let i = 2; i <= 5; i += 1) {
+      await executeMonitoringCheck(ctx.env.DB, monId, {
+        now: now + i * 86_400_000,
+        fetchImpl: async () => new Response('Gateway Timeout', { status: 504 }),
+      });
+    }
+    const after5Outages = await ctx.env.DB.prepare(
+      `SELECT health_status, consecutive_failures FROM business_monitoring WHERE id = ?`,
+    )
+      .bind(monId)
+      .first<{ health_status: string; consecutive_failures: number }>();
+    assert.equal(
+      after5Outages?.health_status,
+      'under_investigation',
+      'Website outage alone must NEVER auto-archive a business',
+    );
+    assert.ok(await getBusinessById(ctx.env.DB, 'disc_mon_e2e'), 'Listing stays visible while under investigation');
+
+    // 4. Relocation notice detected -> healthStatus='relocated', original address preserved, review task created
+    await executeMonitoringCheck(ctx.env.DB, monId, {
+      now: now + 6 * 86_400_000,
+      fetchImpl: async () =>
+        new Response(
+          '<html><body>We have moved to 99 IBB Boulevard, Kuto, Abeokuta. Call 0803 661 2200.</body></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        ),
+    });
+    const afterReloc = await ctx.env.DB.prepare(
+      `SELECT health_status FROM business_monitoring WHERE id = ?`,
+    )
+      .bind(monId)
+      .first<{ health_status: string }>();
+    assert.equal(afterReloc?.health_status, 'relocated');
+
+    const origAddr = await ctx.env.DB.prepare(
+      `SELECT address FROM discovered_businesses WHERE id = 'disc_mon_e2e'`,
+    ).first<{ address: string }>();
+    assert.equal(
+      origAddr?.address,
+      '12 Lalubu Street, Oke-Ilewo',
+      'Unverified relocation notice must NOT overwrite original address silently',
+    );
+
+    const relocReview = await ctx.env.DB.prepare(
+      `SELECT id FROM bot_review_queue WHERE discovered_business_id = 'disc_mon_e2e' AND review_reason = 'suspected_relocation' AND review_status = 'pending'`,
+    ).first<{ id: string }>();
+    assert.ok(relocReview?.id, 'Relocation must create a pending human review task');
+
+    // 5. Identical duplicate closure notice MUST NOT double-count, whereas 3 distinct closure notices archive!
+    // Same exact closure signal twice -> closure_signal_count increases only once!
+    await executeMonitoringCheck(ctx.env.DB, monId, {
+      now: now + 7 * 86_400_000,
+      fetchImpl: async () => new Response('Gone', { status: 410 }),
+    });
+    const afterClosure1 = await ctx.env.DB.prepare(
+      `SELECT closure_signal_count, health_status FROM business_monitoring WHERE id = ?`,
+    )
+      .bind(monId)
+      .first<{ closure_signal_count: number; health_status: string }>();
+    assert.equal(afterClosure1?.closure_signal_count, 1);
+
+    await executeMonitoringCheck(ctx.env.DB, monId, {
+      now: now + 8 * 86_400_000,
+      fetchImpl: async () => new Response('Gone', { status: 410 }),
+    });
+    const afterDupClosure = await ctx.env.DB.prepare(
+      `SELECT closure_signal_count, health_status FROM business_monitoring WHERE id = ?`,
+    )
+      .bind(monId)
+      .first<{ closure_signal_count: number; health_status: string }>();
+    assert.equal(
+      afterDupClosure?.closure_signal_count,
+      1,
+      'Identical repeated closure signal must be deduplicated so it cannot double-count',
+    );
+
+    // Two more distinct closure confirmations reach threshold 3 -> archived!
+    await executeMonitoringCheck(ctx.env.DB, monId, {
+      now: now + 9 * 86_400_000,
+      fetchImpl: async () =>
+        new Response('<html><body>This branch is permanently closed as of November 2026.</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        }),
+    });
+    await executeMonitoringCheck(ctx.env.DB, monId, {
+      now: now + 10 * 86_400_000,
+      fetchImpl: async () =>
+        new Response('<html><body>We have ceased operations and are no longer operating.</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        }),
+    });
+
+    const afterArchived = await ctx.env.DB.prepare(
+      `SELECT health_status, closure_signal_count FROM business_monitoring WHERE id = ?`,
+    )
+      .bind(monId)
+      .first<{ health_status: string; closure_signal_count: number }>();
+    assert.equal(afterArchived?.health_status, 'archived');
+    assert.equal(afterArchived?.closure_signal_count, 3);
+    assert.equal(
+      await getBusinessById(ctx.env.DB, 'disc_mon_e2e'),
+      null,
+      'Archived listing must be removed from public directory',
+    );
+
+    // 6. Archived listing MUST NOT silently auto-revive if website returns HTTP 200 later!
+    await executeMonitoringCheck(ctx.env.DB, monId, {
+      now: now + 11 * 86_400_000,
+      fetchImpl: async () =>
+        new Response('<html><body>Domain parked for sale</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        }),
+    });
+    assert.equal(
+      await getBusinessById(ctx.env.DB, 'disc_mon_e2e'),
+      null,
+      'Archived listing must NEVER silently auto-revive on HTTP 200',
+    );
+  } finally {
+    await ctx.dispose();
+  }
+});
+
+// ============================================================================
+// ACCEPTANCE TEST F — OPERATIONAL RECOVERY, OUTBOX, RATE LIMITER, PAUSE & ADAPTER HARDENING
+// ============================================================================
+
+test('Acceptance Test F: Queue send failure outbox recovery, stale crash recovery, distributed rate limiter, durable pause/resume, adapter security & Phase 10 observability', async () => {
+  const ctx = await setupE2ED1();
+  const now = 1763650000000;
+
+  try {
+    await ensureDefaultDiscoverySources(ctx.env.DB, now);
+    await ctx.env.DB.prepare(
+      `UPDATE discovery_sources SET permission_status = 'approved', enabled = 1, rate_limit_per_minute = 2 WHERE id = 'openstreetmap_overpass'`,
+    ).run();
+
+    // 1. Outbox reliability: queue.send() throws -> job recorded as dispatch_failed (NOT stranded behind idempotency key)
+    const { job: outboxJob } = await createDiscoveryJob(ctx.env.DB, {
+      sourceId: 'openstreetmap_overpass',
+      jobType: 'lga_sweep',
+      state: 'Lagos',
+      lga: 'Ikeja',
+      geographicFilter: { bbox: { south: 6.57, west: 3.31, north: 6.64, east: 3.38 } },
+      idempotencyKey: 'outbox-test-key',
+      now,
+    });
+
+    ctx.failNextQueueSend();
+    await assert.rejects(() =>
+      enqueueDiscoveryJob(ctx.env.DB, ctx.env.DISCOVERY_QUEUE!, outboxJob.id, { now }),
+    );
+
+    const failedDispatch = await ctx.env.DB.prepare(
+      `SELECT status, dispatch_status, dispatch_attempts, next_dispatch_after FROM discovery_jobs WHERE id = ?`,
+    )
+      .bind(outboxJob.id)
+      .first<{
+        status: string;
+        dispatch_status: string;
+        dispatch_attempts: number;
+        next_dispatch_after: number | null;
+      }>();
+    assert.equal(failedDispatch?.status, 'queued');
+    assert.equal(failedDispatch?.dispatch_status, 'dispatch_failed');
+    assert.equal(failedDispatch?.dispatch_attempts, 1);
+    assert.ok((failedDispatch?.next_dispatch_after ?? 0) > now);
+
+    // After backoff elapses, recoverUndispatchedJobs dispatches it cleanly!
+    const outboxRecovery = await recoverUndispatchedJobs(ctx.env.DB, ctx.env.DISCOVERY_QUEUE!, {
+      now: now + 60_000,
+    });
+    assert.deepEqual(outboxRecovery.recoveredJobIds, [outboxJob.id]);
+    assert.equal(ctx.sentMessages.length, 1);
+
+    // 2. Worker crash stale job recovery
+    await ctx.env.DB.prepare(
+      `UPDATE discovery_jobs SET status = 'running', started_at = ?, updated_at = ?, attempts = 1 WHERE id = ?`,
+    )
+      .bind(now - 3_600_000, now - 3_600_000, outboxJob.id)
+      .run();
+
+    const stale = await recoverStaleRunningJobs(ctx.env.DB, {
+      staleTimeoutMs: 600_000,
+      maxAttempts: 3,
+      now: now + 120_000,
+    });
+    assert.deepEqual(stale.requeuedIds, [outboxJob.id]);
+
+    // Admin recovery helper also recovers & returns structured counts
+    const adminRecovery = await recoverAdminDiscoveryJobs(
+      ctx.env.DB,
+      ctx.env.DISCOVERY_QUEUE,
+      ADMIN_ACTOR,
+      { staleTimeoutMs: 600_000, limit: 25 },
+    );
+    assert.equal(typeof adminRecovery.outboxDispatchedCount, 'number');
+    assert.equal(typeof adminRecovery.staleRecoveredCount, 'number');
+
+    // 3. Distributed D1 rate limiter enforces rate_limit_per_minute = 2 across isolates
+    const slot1 = await acquireSourceRateLimitSlot(ctx.env.DB, {
+      sourceId: 'openstreetmap_overpass',
+      rateLimitPerMinute: 2,
+      maxConcurrent: 2,
+      now: now + 200_000,
+    });
+    assert.equal(slot1.allowed, true);
+    await releaseSourceRateLimitSlot(ctx.env.DB, 'openstreetmap_overpass', now + 200_100);
+
+    const slot2 = await acquireSourceRateLimitSlot(ctx.env.DB, {
+      sourceId: 'openstreetmap_overpass',
+      rateLimitPerMinute: 2,
+      maxConcurrent: 2,
+      now: now + 200_200,
+    });
+    assert.equal(slot2.allowed, true);
+    await releaseSourceRateLimitSlot(ctx.env.DB, 'openstreetmap_overpass', now + 200_300);
+
+    const slot3 = await acquireSourceRateLimitSlot(ctx.env.DB, {
+      sourceId: 'openstreetmap_overpass',
+      rateLimitPerMinute: 2,
+      maxConcurrent: 2,
+      now: now + 200_400,
+    });
+    assert.equal(slot3.allowed, false);
+    assert.equal(slot3.reason, 'rate_limit_exceeded');
+    assert.ok(slot3.retryAfterSeconds >= 5);
+
+    // 4. Adapter security & honest health checks
+    // 4a. Unconfigured registry feed & website sources report ok: false, configured: false
+    const unconfReg = await registryFeedSourceAdapter.healthCheck(ctx.env);
+    assert.equal(unconfReg.ok, false);
+    assert.equal(unconfReg.configured, false);
+
+    const unconfWeb = await websiteStructuredSourceAdapter.healthCheck(ctx.env);
+    assert.equal(unconfWeb.ok, false);
+    assert.equal(unconfWeb.configured, false);
+
+    // 4b. OSM adapter rejects private/SSRF endpoint URLs & 3xx redirects
+    const badOsmHealth = await osmSourceAdapter.healthCheck({
+      ...ctx.env,
+      OSM_OVERPASS_URL: 'http://127.0.0.1:8080/api/interpreter',
+    });
+    assert.equal(badOsmHealth.ok, false);
+
+    const validOsmQuery = osmSourceAdapter.validateQuery({
+      country: 'Nigeria',
+      state: 'Lagos',
+      bbox: { south: 6.42, west: 3.4, north: 6.46, east: 3.46 },
+      maxResults: 10,
+    });
+    await assert.rejects(
+      () =>
+        osmSourceAdapter.discover(validOsmQuery, ctx.env, {
+          fetchImpl: async () =>
+            new Response(null, {
+              status: 302,
+              headers: { location: 'http://169.254.169.254/latest/meta-data' },
+            }),
+        }),
+      /redirect/i,
+    );
+
+    // 5. Phase 10 Admin Observability overview exposes real rate-limit snapshots, outbox counts & honest coverage metadata
+    const overview = await getAdminDiscoveryOverview(ctx.env.DB);
+    assert.equal(overview.coverage.totalStates, 37);
+    assert.equal(overview.coverage.canonicalTotalLgas, 774);
+    assert.equal(overview.coverage.boundaryAvailableLgas, 37);
+    assert.equal(overview.coverage.datasetMetadata.boundaryCoverageMode, 'capital_pilot_bbox_only');
+    assert.equal(typeof overview.metrics.totalEvidenceRecords, 'number');
+    assert.equal(typeof overview.metrics.undispatchedJobs, 'number');
+    assert.equal(typeof overview.metrics.pausedDeferredJobs, 'number');
+    const osmOverviewSource = overview.sources.find((s) => s.id === 'openstreetmap_overpass');
+    assert.equal(
+      typeof osmOverviewSource?.remainingInCurrentMinute,
+      'number',
+      'Admin overview must include live per-source rate limit budget',
+    );
+  } finally {
+    await ctx.dispose();
+  }
+});

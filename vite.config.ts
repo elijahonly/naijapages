@@ -4,6 +4,7 @@ import path from 'path';
 import {defineConfig, type Plugin} from 'vite';
 import firebaseConfig from './firebase-applet-config.json' with {type: 'json'};
 import {buildCsp, securityHeaders} from './config/security-headers.ts';
+import {buildRobots, buildSitemap} from './config/seo-routes.ts';
 
 /**
  * Production-only hardening: a Content-Security-Policy <meta> tag in index.html and a
@@ -29,9 +30,41 @@ function securityPlugin(): Plugin {
   };
 }
 
+const SITE_URL = (process.env.VITE_SITE_URL || 'https://naijapages.ng').replace(/\/+$/, '');
+
+/**
+ * Search and sharing plumbing:
+ *  - substitutes __SITE_URL__ in index.html (canonical and social tags),
+ *  - preloads the two critical self-hosted font files so headings do not flash in a fallback face (build only),
+ *  - emits sitemap.xml and robots.txt from the same state and category data the app uses.
+ * Set VITE_SITE_URL when building for a domain other than naijapages.ng.
+ */
+function seoPlugin(): Plugin {
+  return {
+    name: 'naijapages-seo',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, ctx) {
+        const tags = Object.keys(ctx.bundle ?? {})
+          .filter((file) => /(?:fraunces|plus-jakarta-sans)-latin-(?:opsz|wght)-normal-[\w-]+\.woff2$/.test(file))
+          .map((file) => ({
+            tag: 'link',
+            attrs: {rel: 'preload', as: 'font', type: 'font/woff2', href: `/${file}`, crossorigin: ''},
+            injectTo: 'head' as const,
+          }));
+        return {html: html.replaceAll('__SITE_URL__', SITE_URL), tags};
+      },
+    },
+    generateBundle() {
+      this.emitFile({type: 'asset', fileName: 'sitemap.xml', source: buildSitemap(SITE_URL)});
+      this.emitFile({type: 'asset', fileName: 'robots.txt', source: buildRobots(SITE_URL)});
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss(), securityPlugin()],
+    plugins: [react(), tailwindcss(), securityPlugin(), seoPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
