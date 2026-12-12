@@ -57,13 +57,33 @@ export async function resolveAuthSession(c: Context<AppEnv>): Promise<AuthSessio
     return null;
   }
 
+  const isVerified = row.email_verified === 1;
+  const isBanned = row.banned === 1 || row.ban_record_reason !== null;
+  const bootstrapAdminEmail = c.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase() || '';
+  const matchesBootstrapAdmin =
+    Boolean(bootstrapAdminEmail) &&
+    isVerified &&
+    !isBanned &&
+    row.email.trim().toLowerCase() === bootstrapAdminEmail;
+
+  if (matchesBootstrapAdmin && (row.role !== 'admin' || row.admin_record_id === null)) {
+    const now = Date.now();
+    await c.env.DB.batch([
+      c.env.DB.prepare('UPDATE user SET role = ?, updated_at = ? WHERE id = ?').bind('admin', now, row.id),
+      c.env.DB.prepare(
+        `INSERT OR IGNORE INTO admin_records (user_id, email, added_by, added_at)
+         VALUES (?, ?, NULL, ?)`,
+      ).bind(row.id, row.email.trim().toLowerCase(), now),
+    ]);
+  }
+
   const authUser: AuthSessionUser = {
     id: row.id,
     email: row.email,
     name: row.name,
-    emailVerified: row.email_verified === 1,
-    role: row.role === 'admin' || row.admin_record_id !== null ? 'admin' : 'user',
-    banned: row.banned === 1 || row.ban_record_reason !== null,
+    emailVerified: isVerified,
+    role: row.role === 'admin' || row.admin_record_id !== null || matchesBootstrapAdmin ? 'admin' : 'user',
+    banned: isBanned,
     banReason: row.ban_reason || row.ban_record_reason || undefined,
   };
 

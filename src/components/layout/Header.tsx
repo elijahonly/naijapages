@@ -1,9 +1,9 @@
-import { Menu, Plus, Search } from 'lucide-react';
+import { LayoutDashboard, Menu, Plus, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useUi } from '../../context/UiContext';
 import { cn } from '../../lib/cn';
-import { paths, useRoute } from '../../lib/router';
+import { navigate, paths, useRoute } from '../../lib/router';
 import { Logo } from '../brand/Logo';
 import { Button } from '../ui/Button';
 import { Link } from '../ui/Link';
@@ -38,7 +38,8 @@ function useOverHero(routeKey: string): boolean {
 export function Header() {
   const route = useRoute();
   const ui = useUi();
-  const { currentUser } = useAuth();
+  const { currentUser, isAdmin, ban } = useAuth();
+  const canOpenAdmin = Boolean(currentUser && isAdmin && !ban);
   const [menuOpen, setMenuOpen] = useState(false);
   const overHero = useOverHero(JSON.stringify(route));
 
@@ -113,6 +114,18 @@ export function Header() {
               <span className="hidden sm:inline">Search</span>
               <kbd className="hidden rounded border border-ink-300/70 px-1.5 text-[11px] font-medium text-ink-500 dark:border-white/20 dark:text-ink-300 xl:inline">/</kbd>
             </button>
+
+            {canOpenAdmin && (
+              <Button
+                variant={overHero ? 'glass' : 'outline'}
+                size="sm"
+                className="px-3 sm:px-3.5"
+                leading={<LayoutDashboard className="h-4 w-4" aria-hidden="true" />}
+                onClick={() => navigate(paths.admin())}
+              >
+                Admin
+              </Button>
+            )}
 
             {/* Wrapped, rather than passing `hidden` to Button: its own display class would win over it. */}
             <span className="hidden md:inline-flex">

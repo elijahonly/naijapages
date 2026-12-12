@@ -787,5 +787,75 @@ test('resolveBaseUrl normalizes protocol-less BETTER_AUTH_URL and /api/v1/status
   assert.equal(readyBody.data.features.authSecretConfigured, true);
 });
 
+test('BOOTSTRAP_ADMIN_EMAIL retroactively promotes an existing verified account on session check but never unverified or banned users', async () => {
+  const { env, dispose } = await setupD1Env({
+    BOOTSTRAP_ADMIN_EMAIL: '',
+    REQUIRE_VERIFIED_EMAIL: 'false',
+  });
+  try {
+    const app = createApp();
+
+    // 1. Register and sign in BEFORE BOOTSTRAP_ADMIN_EMAIL is configured
+    const signUpRes = await app.request(
+      'http://localhost:8787/api/auth/sign-up/email',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost:8787' },
+        body: JSON.stringify({
+          email: 'owner@naijapages.com.ng',
+          password: 'OwnerPassword123',
+          name: 'Site Owner',
+        }),
+      },
+      env,
+    );
+    assert.equal(signUpRes.status, 200);
+    const cookie = extractCookies(signUpRes.headers);
+    assert.ok(cookie.includes('better-auth.session_token='));
+
+    // 2. Unverified account matching BOOTSTRAP_ADMIN_EMAIL must NOT be promoted
+    const envWithBootstrap: Bindings = {
+      ...env,
+      BOOTSTRAP_ADMIN_EMAIL: 'owner@naijapages.com.ng',
+    };
+    const unverifiedProfileRes = await app.request(
+      'http://localhost:8787/api/v1/me/profile',
+      { headers: { cookie } },
+      envWithBootstrap,
+    );
+    assert.equal(unverifiedProfileRes.status, 200);
+    const unverifiedProfile = (await unverifiedProfileRes.json()) as {
+      ok: boolean;
+      data: { profile: { role: string } };
+    };
+    assert.equal(unverifiedProfile.data.profile.role, 'user');
+
+    // 3. Once email is verified, the next authenticated request promotes them to admin automatically
+    await env.DB.prepare('UPDATE user SET email_verified = 1 WHERE email = ?')
+      .bind('owner@naijapages.com.ng')
+      .run();
+
+    const verifiedProfileRes = await app.request(
+      'http://localhost:8787/api/v1/me/profile',
+      { headers: { cookie } },
+      envWithBootstrap,
+    );
+    assert.equal(verifiedProfileRes.status, 200);
+    const verifiedProfile = (await verifiedProfileRes.json()) as {
+      ok: boolean;
+      data: { profile: { role: string } };
+    };
+    assert.equal(verifiedProfile.data.profile.role, 'admin');
+
+    const adminRow = await env.DB.prepare('SELECT email FROM admin_records WHERE email = ?')
+      .bind('owner@naijapages.com.ng')
+      .first<{ email: string }>();
+    assert.equal(adminRow?.email, 'owner@naijapages.com.ng');
+  } finally {
+    await dispose();
+  }
+});
+
+
 
 
