@@ -39,9 +39,25 @@ function parseSafeOrigin(raw: string | undefined): { origin: string; hostname: s
   }
 }
 
+export function isAuthSecretConfigured(env: Bindings): boolean {
+  if (env.APP_ENV !== 'production') return true;
+  const configuredSecret = env.BETTER_AUTH_SECRET?.trim() || '';
+  return (
+    configuredSecret.length >= 32 &&
+    !configuredSecret.toLowerCase().startsWith('change-me') &&
+    configuredSecret !== DEV_FALLBACK_SECRET
+  );
+}
+
 export function resolveBaseUrl(env: Bindings, request?: Request): string {
-  const configured = env.BETTER_AUTH_URL?.trim();
-  if (configured) return configured.replace(/\/+$/, '');
+  const configuredRaw = env.BETTER_AUTH_URL?.trim();
+  if (configuredRaw) {
+    const withProto = /^https?:\/\//i.test(configuredRaw) ? configuredRaw : `https://${configuredRaw}`;
+    const parsedConfigured = parseSafeOrigin(withProto);
+    if (parsedConfigured) {
+      return parsedConfigured.origin;
+    }
+  }
 
   const appUrlParsed = parseSafeOrigin(env.APP_URL);
 
@@ -125,13 +141,22 @@ function resolveCrossSubdomainCookieDomain(env: Bindings, baseUrl: string): stri
   return undefined;
 }
 
+function normalizeOriginOrUrl(raw: string | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  return parseSafeOrigin(withProto)?.origin ?? null;
+}
+
 function resolveTrustedOrigins(env: Bindings, baseUrl: string, request?: Request): string[] {
   const origins = new Set<string>([
     baseUrl,
     ...parseAllowedOrigins(env.CORS_ORIGINS),
   ]);
-  if (env.APP_URL?.trim()) origins.add(env.APP_URL.trim().replace(/\/+$/, ''));
-  if (env.BETTER_AUTH_URL?.trim()) origins.add(env.BETTER_AUTH_URL.trim().replace(/\/+$/, ''));
+  const appOrigin = normalizeOriginOrUrl(env.APP_URL);
+  if (appOrigin) origins.add(appOrigin);
+  const authOrigin = normalizeOriginOrUrl(env.BETTER_AUTH_URL);
+  if (authOrigin) origins.add(authOrigin);
 
   if (env.APP_ENV !== 'production') {
     origins.add('http://localhost:3000');
@@ -157,12 +182,7 @@ function resolveTrustedOrigins(env: Bindings, baseUrl: string, request?: Request
 export function createAuth(env: Bindings, opts: CreateAuthOptions = {}) {
   const isProd = env.APP_ENV === 'production';
   const configuredSecret = env.BETTER_AUTH_SECRET?.trim() || '';
-  if (
-    isProd &&
-    (configuredSecret.length < 32 ||
-      configuredSecret.toLowerCase().startsWith('change-me') ||
-      configuredSecret === DEV_FALLBACK_SECRET)
-  ) {
+  if (!isAuthSecretConfigured(env)) {
     throw new Error(
       'BETTER_AUTH_SECRET must be set to a random 32+ character Cloudflare Worker secret in production.',
     );

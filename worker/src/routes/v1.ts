@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { isAuthSecretConfigured } from '../auth';
 import { jsonError, jsonOk } from '../lib/response';
 import { handleRouteError, readJsonBody } from '../lib/routeHelpers';
 import { optionalAuthMiddleware, requireActiveMember, requireAuth } from '../middleware/auth';
@@ -32,6 +33,7 @@ v1Routes.get('/status', (c) => {
       kvRateLimit: Boolean(c.env.RATE_LIMIT_KV),
       turnstileConfigured: Boolean(c.env.TURNSTILE_SECRET_KEY),
       googleOAuthConfigured: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET),
+      authSecretConfigured: isAuthSecretConfigured(c.env),
     },
   });
 });

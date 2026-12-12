@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getPlatformProxy } from 'wrangler';
-import { createAuth, resolveBaseUrl } from './auth';
+import { createAuth, isAuthSecretConfigured, resolveBaseUrl } from './auth';
 import { createApp } from './index';
 import { buildPasswordResetEmail, buildVerificationEmail, type OutboundEmail } from './lib/email';
 import { hashPasswordPbkdf2, verifyPasswordPbkdf2 } from './lib/password';
@@ -735,5 +735,57 @@ test('GET /api/auth/popup-complete returns safe same-origin postMessage HTML and
     await dispose();
   }
 });
+
+test('resolveBaseUrl normalizes protocol-less BETTER_AUTH_URL and /api/v1/status reports authSecretConfigured', async () => {
+  const baseProdEnv = {
+    APP_ENV: 'production',
+    APP_URL: 'https://naijapages.com.ng',
+    BETTER_AUTH_URL: 'naijapages.com.ng/',
+    CORS_ORIGINS: 'https://naijapages.com.ng,https://www.naijapages.com.ng',
+  } as Bindings;
+
+  assert.equal(resolveBaseUrl(baseProdEnv), 'https://naijapages.com.ng');
+  assert.equal(isAuthSecretConfigured({ ...baseProdEnv, BETTER_AUTH_SECRET: '' }), false);
+  assert.equal(isAuthSecretConfigured({ ...baseProdEnv, BETTER_AUTH_SECRET: 'too-short' }), false);
+  assert.equal(
+    isAuthSecretConfigured({
+      ...baseProdEnv,
+      BETTER_AUTH_SECRET: 'change-me-to-a-random-64-char-string-generated-by-openssl',
+    }),
+    false,
+  );
+  assert.equal(
+    isAuthSecretConfigured({
+      ...baseProdEnv,
+      BETTER_AUTH_SECRET: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0',
+    }),
+    true,
+  );
+
+  const app = createApp();
+  const statusMissing = await app.request('https://naijapages.com.ng/api/v1/status', {}, {
+    ...baseProdEnv,
+    BETTER_AUTH_SECRET: '',
+  });
+  assert.equal(statusMissing.status, 200);
+  const missingBody = (await statusMissing.json()) as {
+    ok: boolean;
+    data: { features: { authSecretConfigured: boolean } };
+  };
+  assert.equal(missingBody.ok, true);
+  assert.equal(missingBody.data.features.authSecretConfigured, false);
+
+  const statusReady = await app.request('https://naijapages.com.ng/api/v1/status', {}, {
+    ...baseProdEnv,
+    BETTER_AUTH_SECRET: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0',
+  });
+  assert.equal(statusReady.status, 200);
+  const readyBody = (await statusReady.json()) as {
+    ok: boolean;
+    data: { features: { authSecretConfigured: boolean } };
+  };
+  assert.equal(readyBody.data.features.authSecretConfigured, true);
+});
+
 
 
