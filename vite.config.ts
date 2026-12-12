@@ -30,14 +30,14 @@ function securityPlugin(): Plugin {
   };
 }
 
-const SITE_URL = (process.env.VITE_SITE_URL || 'https://naijapages.ng').replace(/\/+$/, '');
+const SITE_URL = (process.env.VITE_SITE_URL || 'https://naijapages.com.ng').replace(/\/+$/, '');
 
 /**
  * Search and sharing plumbing:
  *  - substitutes __SITE_URL__ in index.html (canonical and social tags),
  *  - preloads the two critical self-hosted font files so headings do not flash in a fallback face (build only),
  *  - emits sitemap.xml and robots.txt from the same state and category data the app uses.
- * Set VITE_SITE_URL when building for a domain other than naijapages.ng.
+ * Set VITE_SITE_URL when building for a domain other than naijapages.com.ng.
  */
 function seoPlugin(): Plugin {
   return {

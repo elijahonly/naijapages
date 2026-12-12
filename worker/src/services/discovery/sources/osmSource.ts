@@ -48,7 +48,7 @@ export const OSM_ATTRIBUTION: SourceAttribution = {
     'Discovery staging with mandatory attribution (© OpenStreetMap contributors, https://www.openstreetmap.org/copyright). ODbL share-alike obligations require legal review before distributing or mixing OSM-derived records into a proprietary database.',
 };
 
-const DEFAULT_OSM_USER_AGENT = 'NaijaPagesDiscovery/1.0 (+https://naijapages.ng)';
+const DEFAULT_OSM_USER_AGENT = 'NaijaPagesDiscovery/1.0 (+https://naijapages.com.ng)';
 const DEFAULT_OSM_TIMEOUT_MS = 20_000;
 const DEFAULT_OSM_MAX_RESPONSE_BYTES = 5 * 1024 * 1024; // 5 MiB
 const OSM_CACHE_TTL_SECONDS = 900; // 15 minutes

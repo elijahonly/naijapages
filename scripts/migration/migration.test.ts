@@ -82,20 +82,20 @@ test('Firestore -> D1 import is idempotent, preserves relations/ratings/bans/adm
         users: [
           {
             id: 'uid_admin',
-            email: 'admin@naijapages.ng',
+            email: 'admin@naijapages.com.ng',
             displayName: 'Admin One',
             createdAt: { _seconds: 1735689600, _nanoseconds: 0 },
           },
           {
             id: 'uid_owner',
-            email: 'owner@naijapages.ng',
+            email: 'owner@naijapages.com.ng',
             displayName: 'Tunde Owner',
             favourites: ['biz_lagos_1'],
             createdAt: '2025-02-01T00:00:00.000Z',
           },
           {
             id: 'uid_banned',
-            email: 'spam@naijapages.ng',
+            email: 'spam@naijapages.com.ng',
             displayName: 'Spammer',
             createdAt: 1740000000000,
           },
@@ -103,14 +103,14 @@ test('Firestore -> D1 import is idempotent, preserves relations/ratings/bans/adm
         admins: [
           {
             id: 'uid_admin',
-            email: 'admin@naijapages.ng',
+            email: 'admin@naijapages.com.ng',
             addedAt: 1735689700000,
           },
         ],
         bans: [
           {
             id: 'uid_banned',
-            email: 'spam@naijapages.ng',
+            email: 'spam@naijapages.com.ng',
             name: 'Spammer',
             reason: 'Fraudulent listings',
             bannedBy: 'uid_admin',
@@ -185,7 +185,7 @@ test('Firestore -> D1 import is idempotent, preserves relations/ratings/bans/adm
             businessName: 'Victoria Island Roasters',
             claimantId: 'uid_owner',
             name: 'Tunde Owner',
-            email: 'owner@naijapages.ng',
+            email: 'owner@naijapages.com.ng',
             phone: '08031112222',
             role: 'Owner / Founder',
             status: 'approved',
@@ -226,7 +226,7 @@ test('Firestore -> D1 import is idempotent, preserves relations/ratings/bans/adm
             id: 'msg_1',
             uid: 'uid_owner',
             name: 'Tunde Owner',
-            email: 'owner@naijapages.ng',
+            email: 'owner@naijapages.com.ng',
             subject: 'Question',
             message: 'Can I add a second branch?',
             status: 'read',
@@ -235,8 +235,8 @@ test('Firestore -> D1 import is idempotent, preserves relations/ratings/bans/adm
         ],
         newsletter_subscribers: [
           {
-            id: 'reader@naijapages.ng',
-            email: 'reader@naijapages.ng',
+            id: 'reader@naijapages.com.ng',
+            email: 'reader@naijapages.com.ng',
             source: 'homepage_banner',
             status: 'active',
             subscribedAt: '2025-03-01T12:00:00.000Z',
@@ -245,7 +245,7 @@ test('Firestore -> D1 import is idempotent, preserves relations/ratings/bans/adm
         site_settings: [
           {
             id: 'site',
-            contactEmail: 'hello@naijapages.ng',
+            contactEmail: 'hello@naijapages.com.ng',
             contactPhone: '+2348000000000',
             whatsapp: '2348000000000',
             address: 'Victoria Island, Lagos',
@@ -262,7 +262,7 @@ test('Firestore -> D1 import is idempotent, preserves relations/ratings/bans/adm
           {
             id: 'aud_1',
             adminId: 'uid_admin',
-            adminEmail: 'admin@naijapages.ng',
+            adminEmail: 'admin@naijapages.com.ng',
             action: 'business.approve_verify',
             targetType: 'business',
             targetId: 'biz_lagos_1',
@@ -325,7 +325,7 @@ test('isFirebaseStorageUrl and migrateDatasetMediaToR2 migrate Firebase Storage 
         users: [
           {
             id: 'u_mig_1',
-            email: 'u1@naijapages.ng',
+            email: 'u1@naijapages.com.ng',
             displayName: 'Migrated User',
             photoURL: 'https://firebasestorage.googleapis.com/v0/b/demo.appspot.com/o/avatars%2Fu1.png?alt=media',
             createdAt: 1740000000000,
@@ -380,7 +380,7 @@ test('isFirebaseStorageUrl and migrateDatasetMediaToR2 migrate Firebase Storage 
             businessName: 'R2 Bakery',
             claimantId: 'u_mig_1',
             name: 'Migrated User',
-            email: 'u1@naijapages.ng',
+            email: 'u1@naijapages.com.ng',
             phone: '08030001111',
             role: 'Owner / Founder',
             proofAttachmentUrl: 'https://firebasestorage.googleapis.com/v0/b/demo.appspot.com/o/claims%2Fcac.pdf?alt=media',

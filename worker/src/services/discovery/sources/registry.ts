@@ -100,7 +100,7 @@ export async function ensureDefaultDiscoverySources(
     },
     {
       attr: REGISTRY_FEED_ATTRIBUTION,
-      baseUrl: 'https://naijapages.ng/data-sources',
+      baseUrl: 'https://naijapages.com.ng/data-sources',
       description:
         'Authorised Nigerian public business registry, state portal, or chamber of commerce structured JSON feed connector.',
       rateLimit: 15,

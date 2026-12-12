@@ -131,14 +131,14 @@ function makeUploadForm(
 
 test('Phase 5 R2 Media: uploads, validation, downloads, replacement, deletions, private access & entity cleanup', async () => {
   const { env, dispose } = await setupEnv({
-    BOOTSTRAP_ADMIN_EMAIL: 'admin@naijapages.ng',
+    BOOTSTRAP_ADMIN_EMAIL: 'admin@naijapages.com.ng',
   });
   const app = createApp();
 
   try {
-    const admin = await registerAndLogin(env, { email: 'admin@naijapages.ng', name: 'Admin Media' });
-    const owner = await registerAndLogin(env, { email: 'owner@naijapages.ng', name: 'Owner Media' });
-    const intruder = await registerAndLogin(env, { email: 'other@naijapages.ng', name: 'Other Member' });
+    const admin = await registerAndLogin(env, { email: 'admin@naijapages.com.ng', name: 'Admin Media' });
+    const owner = await registerAndLogin(env, { email: 'owner@naijapages.com.ng', name: 'Owner Media' });
+    const intruder = await registerAndLogin(env, { email: 'other@naijapages.com.ng', name: 'Other Member' });
 
     // 1. Unauthenticated upload is rejected (401)
     const anonUpload = await app.request(
@@ -428,7 +428,7 @@ test('Phase 5 R2 Media: uploads, validation, downloads, replacement, deletions, 
           businessId: 'seed-lagos-1',
           businessName: 'Eko Heritage Hotel',
           name: 'Owner Media',
-          email: 'owner@naijapages.ng',
+          email: 'owner@naijapages.com.ng',
           phone: '08035556666',
           role: 'Owner / Founder',
           proofNote: 'Attached CAC certificate PDF',

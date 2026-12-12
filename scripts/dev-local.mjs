@@ -121,6 +121,29 @@ async function main() {
     let workerRestarts = 0;
     const MAX_WORKER_RESTARTS = 3;
 
+    const FORWARDED_WORKER_VARS = [
+      'APP_URL',
+      'BETTER_AUTH_URL',
+      'BETTER_AUTH_SECRET',
+      'GOOGLE_CLIENT_ID',
+      'GOOGLE_CLIENT_SECRET',
+      'TURNSTILE_SECRET_KEY',
+      'RESEND_API_KEY',
+      'EMAIL_FROM',
+      'BOOTSTRAP_ADMIN_EMAIL',
+    ];
+
+    const buildWorkerVarArgs = () => {
+      const args = [];
+      for (const key of FORWARDED_WORKER_VARS) {
+        const val = process.env[key]?.trim();
+        if (val) {
+          args.push('--var', `${key}:${val}`);
+        }
+      }
+      return args;
+    };
+
     const spawnWorker = () => {
       ensureAssetsDirectory();
       workerExited = false;
@@ -135,6 +158,7 @@ async function main() {
           '--ip',
           WORKER_HOST,
           '--show-interactive-dev-session=false',
+          ...buildWorkerVarArgs(),
         ],
         {
           cwd: ROOT,

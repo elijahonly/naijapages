@@ -119,10 +119,10 @@ worker/
 Environments are strictly separated in `wrangler.toml`:
 - **`[env.production]`** (and the production-safe top-level fallback):
   - `APP_ENV = "production"`
-  - `APP_URL = "https://naijapages.ng"`
-  - `CORS_ORIGINS = "https://naijapages.ng,https://www.naijapages.ng"`
+  - `APP_URL = "https://naijapages.com.ng"`
+  - `CORS_ORIGINS = "https://naijapages.com.ng,https://www.naijapages.com.ng"`
   - `REQUIRE_VERIFIED_EMAIL = "true"`
-  - `R2_PUBLIC_BASE_URL = ""` (serves public media via same-origin `/api/media/*` until a custom R2 public domain such as `https://media.naijapages.ng` is attached)
+  - `R2_PUBLIC_BASE_URL = ""` (serves public media via same-origin `/api/media/*` until a custom R2 public domain such as `https://media.naijapages.com.ng` is attached)
   - Bindings: `DB` (`naijapages-db-prod`), `MEDIA_BUCKET` (`naijapages-media-prod`), `RATE_LIMIT_KV`, `ASSETS` (`./dist`)
 - **`[env.development]`** (local dev & staging):
   - `APP_ENV = "development"`
@@ -135,7 +135,7 @@ Environments are strictly separated in `wrangler.toml`:
 ### Worker Secrets (`.dev.vars` locally / `wrangler secret put` remotely)
 Never commit these values to git or `wrangler.toml`:
 - `BETTER_AUTH_SECRET` *(required in production — must be a random 32+ character string; placeholders and dev defaults are rejected)*
-- `BETTER_AUTH_URL` *(e.g. `https://naijapages.ng` in production)*
+- `BETTER_AUTH_URL` *(e.g. `https://naijapages.com.ng` in production)*
 - `GOOGLE_CLIENT_ID`
 - `GOOGLE_CLIENT_SECRET`
 - `TURNSTILE_SECRET_KEY`
@@ -174,7 +174,7 @@ Before deploying to remote `production` (or `development` staging), perform thes
    # Optional staging bucket:
    npx wrangler r2 bucket create naijapages-media-dev
    ```
-   *(Optional)* In the Cloudflare Dashboard → **R2** → `naijapages-media-prod` → **Settings**, attach a custom public domain (e.g., `media.naijapages.ng`) and set `R2_PUBLIC_BASE_URL = "https://media.naijapages.ng"` under `[env.production.vars]` (and top-level `[vars]`), or leave it empty to serve media through `/api/media/*`.
+   *(Optional)* In the Cloudflare Dashboard → **R2** → `naijapages-media-prod` → **Settings**, attach a custom public domain (e.g., `media.naijapages.com.ng`) and set `R2_PUBLIC_BASE_URL = "https://media.naijapages.com.ng"` under `[env.production.vars]` (and top-level `[vars]`), or leave it empty to serve media through `/api/media/*`.
 
 4. **Create the Production KV Namespace for Rate Limiting & Pin Its ID**
    ```bash
@@ -186,8 +186,8 @@ Before deploying to remote `production` (or `development` staging), perform thes
    > **Note:** Never commit placeholder IDs like `00000000000000000000000000000001`. When `id` is omitted, Wrangler v4 inherits an existing binding or auto-provisions a namespace, and `worker/src/lib/kv.ts` includes a bounded in-memory rate-limit fallback for local/unprovisioned environments. Pinning the real production namespace ID ensures deterministic distributed rate limiting across edge isolates.
 
 5. **Configure Cloudflare Turnstile, Google OAuth & Resend**
-   - **Turnstile**: Create a widget for `naijapages.ng` / `www.naijapages.ng` and save `VITE_TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET_KEY`.
-   - **Google OAuth**: Add `https://naijapages.ng` as an authorized JavaScript origin and `https://naijapages.ng/api/auth/callback/google` as an authorized redirect URI.
+   - **Turnstile**: Create a widget for `naijapages.com.ng` / `www.naijapages.com.ng` and save `VITE_TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET_KEY`.
+   - **Google OAuth**: In Google Cloud Console (**APIs & Services → Credentials → Create OAuth client ID → Web application**), add `https://naijapages.com.ng` and `https://www.naijapages.com.ng` as Authorized JavaScript origins, and `https://naijapages.com.ng/api/auth/callback/google` as the Authorized redirect URI (cookies are shared across apex and `www` in production). Copy the Client ID and Client Secret into `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
    - **Resend**: Verify your sending domain in Resend (SPF/DKIM in Cloudflare DNS).
 
 6. **Upload Production Secrets & Run Remote D1 Migrations**

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getPlatformProxy } from 'wrangler';
-import { createAuth } from './auth';
+import { createAuth, resolveBaseUrl } from './auth';
+import { createApp } from './index';
 import { buildPasswordResetEmail, buildVerificationEmail, type OutboundEmail } from './lib/email';
 import { hashPasswordPbkdf2, verifyPasswordPbkdf2 } from './lib/password';
 import type { Bindings } from './types';
@@ -120,7 +121,7 @@ test('Email templates escape HTML and embed verification/reset links', () => {
 test('Better Auth end-to-end: signup, verification gate, resend, login, session persistence, password reset, logout', async () => {
   const sentEmails: OutboundEmail[] = [];
   const { env, dispose } = await setupD1Env({
-    BOOTSTRAP_ADMIN_EMAIL: 'founder@naijapages.ng',
+    BOOTSTRAP_ADMIN_EMAIL: 'founder@naijapages.com.ng',
   });
 
   try {
@@ -139,7 +140,7 @@ test('Better Auth end-to-end: signup, verification gate, resend, login, session 
           origin: 'http://localhost:8787',
         },
         body: JSON.stringify({
-          email: 'founder@naijapages.ng',
+          email: 'founder@naijapages.com.ng',
           password: 'Password123',
           name: 'Adaeze Founder',
           callbackURL: 'http://localhost:8787/?auth=verified',
@@ -170,7 +171,7 @@ test('Better Auth end-to-end: signup, verification gate, resend, login, session 
           origin: 'http://localhost:8787',
         },
         body: JSON.stringify({
-          email: 'founder@naijapages.ng',
+          email: 'founder@naijapages.com.ng',
           password: 'Password123',
         }),
       }),
@@ -188,7 +189,7 @@ test('Better Auth end-to-end: signup, verification gate, resend, login, session 
           origin: 'http://localhost:8787',
         },
         body: JSON.stringify({
-          email: 'founder@naijapages.ng',
+          email: 'founder@naijapages.com.ng',
           callbackURL: 'http://localhost:8787/?auth=verified',
         }),
       }),
@@ -218,14 +219,14 @@ test('Better Auth end-to-end: signup, verification gate, resend, login, session 
       user: { email: string; emailVerified: boolean; role: string };
       session: { token: string };
     };
-    assert.equal(sessionBody.user.email, 'founder@naijapages.ng');
+    assert.equal(sessionBody.user.email, 'founder@naijapages.com.ng');
     assert.equal(sessionBody.user.emailVerified, true);
     assert.equal(sessionBody.user.role, 'admin');
 
     const adminRec = await env.DB.prepare('SELECT user_id, email FROM admin_records WHERE email = ?')
-      .bind('founder@naijapages.ng')
+      .bind('founder@naijapages.com.ng')
       .first<{ user_id: string; email: string }>();
-    assert.equal(adminRec?.email, 'founder@naijapages.ng');
+    assert.equal(adminRec?.email, 'founder@naijapages.com.ng');
 
     // 6. Password reset request -> callback redirect -> confirm new password -> old session revoked
     const forgotRes = await auth.handler(
@@ -236,7 +237,7 @@ test('Better Auth end-to-end: signup, verification gate, resend, login, session 
           origin: 'http://localhost:8787',
         },
         body: JSON.stringify({
-          email: 'founder@naijapages.ng',
+          email: 'founder@naijapages.com.ng',
           redirectTo: 'http://localhost:8787/?auth=reset-password',
         }),
       }),
@@ -279,7 +280,7 @@ test('Better Auth end-to-end: signup, verification gate, resend, login, session 
       new Request('http://localhost:8787/api/auth/sign-in/email', {
         method: 'POST',
         headers: { 'content-type': 'application/json', origin: 'http://localhost:8787' },
-        body: JSON.stringify({ email: 'founder@naijapages.ng', password: 'Password123' }),
+        body: JSON.stringify({ email: 'founder@naijapages.com.ng', password: 'Password123' }),
       }),
     );
     assert.equal(oldPwLogin.status, 401);
@@ -288,7 +289,7 @@ test('Better Auth end-to-end: signup, verification gate, resend, login, session 
       new Request('http://localhost:8787/api/auth/sign-in/email', {
         method: 'POST',
         headers: { 'content-type': 'application/json', origin: 'http://localhost:8787' },
-        body: JSON.stringify({ email: 'founder@naijapages.ng', password: 'NewPassword456' }),
+        body: JSON.stringify({ email: 'founder@naijapages.com.ng', password: 'NewPassword456' }),
       }),
     );
     assert.equal(newPwLogin.status, 200);
@@ -529,4 +530,210 @@ test('multi-proxy comma-separated x-forwarded headers resolve cleanly without In
     await dispose();
   }
 });
+
+test('Google OAuth sign-up uses newUserCallbackURL, promotes bootstrap admin, and falls back name on partial profile', async () => {
+  const { env, dispose } = await setupD1Env({
+    GOOGLE_CLIENT_ID: 'test-google-client-id',
+    GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
+    BOOTSTRAP_ADMIN_EMAIL: 'boss@naijapages.com.ng',
+  });
+  const originalFetch = globalThis.fetch;
+
+  try {
+    const auth = createAuth(env);
+
+    const startRes = await auth.handler(
+      new Request('http://localhost:8787/api/auth/sign-in/social', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://localhost:8787',
+        },
+        body: JSON.stringify({
+          provider: 'google',
+          callbackURL: 'http://localhost:8787/?auth=google-signin',
+          newUserCallbackURL: 'http://localhost:8787/?auth=google-welcome',
+          errorCallbackURL: 'http://localhost:8787/?auth=oauth-error',
+          disableRedirect: true,
+        }),
+      }),
+    );
+    assert.equal(startRes.status, 200);
+    const startJson = (await startRes.json()) as { url: string; redirect: boolean };
+    assert.equal(startJson.redirect, false);
+    const googleUrl = new URL(startJson.url);
+    assert.equal(googleUrl.searchParams.get('prompt'), 'select_account');
+    const state = googleUrl.searchParams.get('state')!;
+    const oauthCookies = extractCookies(startRes.headers);
+
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const target = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (target.startsWith('https://oauth2.googleapis.com/token')) {
+        return new Response(
+          JSON.stringify({
+            access_token: 'mock-access',
+            token_type: 'Bearer',
+            expires_in: 3600,
+            id_token: makeFakeJwt({
+              sub: 'google-boss-1',
+              email: 'boss@naijapages.com.ng',
+              email_verified: true,
+              given_name: 'Ngozi',
+              family_name: 'Okafor',
+              picture: 'https://lh3.googleusercontent.com/a/ngozi',
+            }),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (target.startsWith('https://www.googleapis.com/oauth2/v2/userinfo') || target.startsWith('https://openidconnect.googleapis.com/v1/userinfo')) {
+        return new Response(
+          JSON.stringify({
+            id: 'google-boss-1',
+            sub: 'google-boss-1',
+            email: 'boss@naijapages.com.ng',
+            email_verified: true,
+            given_name: 'Ngozi',
+            family_name: 'Okafor',
+            picture: 'https://lh3.googleusercontent.com/a/ngozi',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return originalFetch(input, init);
+    };
+
+    const cbRes = await auth.handler(
+      new Request(
+        `http://localhost:8787/api/auth/callback/google?code=mock-code&state=${encodeURIComponent(state)}`,
+        { method: 'GET', headers: { cookie: oauthCookies } },
+      ),
+    );
+    assert.equal(cbRes.status, 302);
+    assert.equal(cbRes.headers.get('location'), 'http://localhost:8787/?auth=google-welcome');
+
+    const dbUser = await env.DB.prepare(
+      'SELECT name, email_verified, role, image FROM user WHERE email = ?',
+    )
+      .bind('boss@naijapages.com.ng')
+      .first<{ name: string; email_verified: number; role: string; image: string | null }>();
+    assert.equal(dbUser?.name, 'Ngozi Okafor');
+    assert.equal(dbUser?.email_verified, 1);
+    assert.equal(dbUser?.role, 'admin');
+    assert.equal(dbUser?.image, 'https://lh3.googleusercontent.com/a/ngozi');
+
+    const adminRow = await env.DB.prepare('SELECT email FROM admin_records WHERE email = ?')
+      .bind('boss@naijapages.com.ng')
+      .first<{ email: string }>();
+    assert.equal(adminRow?.email, 'boss@naijapages.com.ng');
+  } finally {
+    globalThis.fetch = originalFetch;
+    await dispose();
+  }
+});
+
+test('resolveBaseUrl and cookie attributes adapt for AI Studio preview iframe vs production apex+www', async () => {
+  const { env: previewEnv, dispose: disposePreview } = await setupD1Env({
+    APP_ENV: 'development',
+    APP_URL: 'https://ais-dev-preview.europe-west2.run.app',
+    BETTER_AUTH_URL: '',
+    GOOGLE_CLIENT_ID: 'preview-id',
+    GOOGLE_CLIENT_SECRET: 'preview-secret',
+  });
+
+  try {
+    // Even when Nginx forwards Host: localhost:3000, APP_URL (*.run.app) wins for OAuth redirect_uri.
+    const proxiedReq = new Request('http://127.0.0.1:8787/api/auth/sign-in/social', {
+      method: 'POST',
+      headers: {
+        host: 'localhost:3000',
+        'content-type': 'application/json',
+        origin: 'https://ais-dev-preview.europe-west2.run.app',
+      },
+      body: JSON.stringify({
+        provider: 'google',
+        callbackURL: 'https://ais-dev-preview.europe-west2.run.app/api/auth/popup-complete',
+        disableRedirect: true,
+      }),
+    });
+    assert.equal(resolveBaseUrl(previewEnv, proxiedReq), 'https://ais-dev-preview.europe-west2.run.app');
+
+    const previewAuth = createAuth(previewEnv, { request: proxiedReq });
+    const res = await previewAuth.handler(proxiedReq);
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as { url: string };
+    assert.equal(
+      new URL(json.url).searchParams.get('redirect_uri'),
+      'https://ais-dev-preview.europe-west2.run.app/api/auth/callback/google',
+    );
+    const setCookies = getSetCookieHeaders(res.headers);
+    assert.ok(setCookies.some((c) => /SameSite=None/i.test(c) && /Secure/i.test(c) && /HttpOnly/i.test(c)));
+  } finally {
+    await disposePreview();
+  }
+
+  const { env: prodEnv, dispose: disposeProd } = await setupD1Env({
+    APP_ENV: 'production',
+    APP_URL: 'https://naijapages.com.ng',
+    BETTER_AUTH_URL: 'https://naijapages.com.ng',
+    CORS_ORIGINS: 'https://naijapages.com.ng,https://www.naijapages.com.ng',
+    GOOGLE_CLIENT_ID: 'prod-id',
+    GOOGLE_CLIENT_SECRET: 'prod-secret',
+  });
+
+  try {
+    const prodReq = new Request('https://www.naijapages.com.ng/api/auth/sign-in/social', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'https://www.naijapages.com.ng',
+      },
+      body: JSON.stringify({
+        provider: 'google',
+        callbackURL: 'https://www.naijapages.com.ng/?auth=google-signin',
+      }),
+    });
+    const prodAuth = createAuth(prodEnv, { request: prodReq });
+    const prodRes = await prodAuth.handler(prodReq);
+    assert.equal(prodRes.status, 200);
+    const setCookies = getSetCookieHeaders(prodRes.headers);
+    assert.ok(
+      setCookies.some(
+        (c) => /Domain=\.?naijapages\.com\.ng/i.test(c) && /SameSite=Lax/i.test(c) && /Secure/i.test(c),
+      ),
+    );
+  } finally {
+    await disposeProd();
+  }
+});
+
+test('GET /api/auth/popup-complete returns safe same-origin postMessage HTML and blocks XSS in error param', async () => {
+  const { env, dispose } = await setupD1Env();
+  try {
+    const app = createApp();
+
+    const okRes = await app.request('http://localhost:8787/api/auth/popup-complete?newUser=1', {}, env);
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.headers.get('cache-control'), 'no-store');
+    const okHtml = await okRes.text();
+    assert.ok(okHtml.includes('NAIJAPAGES_OAUTH_RESULT'));
+    assert.ok(okHtml.includes('"ok":true'));
+    assert.ok(okHtml.includes('"newUser":true'));
+    assert.ok(okHtml.includes('window.location.origin'));
+
+    const xssRes = await app.request(
+      'http://localhost:8787/api/auth/popup-complete?auth=oauth-error&error=%3C%2Fscript%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E',
+      {},
+      env,
+    );
+    assert.equal(xssRes.status, 200);
+    const xssHtml = await xssRes.text();
+    assert.ok(!xssHtml.includes('alert(1)'));
+    assert.ok(xssHtml.includes('"ok":false'));
+    assert.ok(xssHtml.includes('"error":"oauth_error"'));
+  } finally {
+    await dispose();
+  }
+});
+
 

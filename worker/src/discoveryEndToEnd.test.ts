@@ -60,7 +60,7 @@ const MIGRATION_SQLS = MIGRATION_FILES.map((file) =>
 
 const ADMIN_ACTOR = {
   id: 'usr_admin_e2e',
-  email: 'admin@naijapages.ng',
+  email: 'admin@naijapages.com.ng',
   name: 'Platform Admin',
   role: 'admin' as const,
   emailVerified: true,

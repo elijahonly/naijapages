@@ -9,7 +9,7 @@ import { useEffect } from 'react';
  */
 
 export const SITE_NAME = 'NaijaPages';
-export const SITE_URL = ((import.meta.env?.VITE_SITE_URL as string | undefined) || 'https://naijapages.ng').replace(/\/+$/, '');
+export const SITE_URL = ((import.meta.env?.VITE_SITE_URL as string | undefined) || 'https://naijapages.com.ng').replace(/\/+$/, '');
 export const DEFAULT_OG_IMAGE = `${SITE_URL}/og-image.jpg`;
 
 export interface SeoInput {

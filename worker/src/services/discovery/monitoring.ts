@@ -231,7 +231,7 @@ export async function probeBusinessWebsite(
     const res = await safeExternalFetch(safeUrl, {
       fetchImpl: options.fetchImpl,
       headers: {
-        'User-Agent': options.userAgent ?? 'NaijaPagesMonitor/1.0 (+https://naijapages.ng)',
+        'User-Agent': options.userAgent ?? 'NaijaPagesMonitor/1.0 (+https://naijapages.com.ng)',
         Accept: 'text/html, text/plain',
       },
       timeoutMs: 10_000,

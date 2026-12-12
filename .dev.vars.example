@@ -7,10 +7,13 @@
 # Better Auth signing secret (generate >= 32 random bytes, e.g. `openssl rand -base64 32`)
 BETTER_AUTH_SECRET=change-me-to-a-32-plus-byte-random-secret
 
-# Canonical Worker / Auth origin URL
-BETTER_AUTH_URL=http://localhost:8787
+# Canonical browser-facing Auth origin URL.
+# Leave blank during local Vite dev (`npm run dev`) so the Worker matches the active
+# origin automatically (e.g. `http://localhost:3000` or your preview URL), or set explicitly.
+BETTER_AUTH_URL=http://localhost:3000
 
-# Google OAuth credentials (redirect URI: <BETTER_AUTH_URL>/api/auth/callback/google)
+# Google OAuth credentials
+# Authorized Redirect URI: <BETTER_AUTH_URL>/api/auth/callback/google
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 
@@ -19,7 +22,7 @@ TURNSTILE_SECRET_KEY=
 
 # Transactional email provider (Resend) for verification & moderation alerts
 RESEND_API_KEY=
-EMAIL_FROM=noreply@naijapages.ng
+EMAIL_FROM=noreply@naijapages.com.ng
 
 # Initial bootstrap admin email (assigned admin role on first sign-up/verification)
 BOOTSTRAP_ADMIN_EMAIL=

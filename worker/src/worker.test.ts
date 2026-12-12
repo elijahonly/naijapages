@@ -117,8 +117,8 @@ test('normalizeMediaKey rejects traversal and accepts safe nested keys', () => {
 
 test('parseAllowedOrigins splits and trims comma-separated origins', () => {
   assert.deepEqual(
-    parseAllowedOrigins('http://localhost:3000, https://naijapages.ng , '),
-    ['http://localhost:3000', 'https://naijapages.ng'],
+    parseAllowedOrigins('http://localhost:3000, https://naijapages.com.ng , '),
+    ['http://localhost:3000', 'https://naijapages.com.ng'],
   );
   assert.deepEqual(parseAllowedOrigins(undefined), []);
 });
@@ -307,19 +307,19 @@ test('Production CORS allows production origins and rejects localhost origins', 
   const app = createApp();
   const prodEnv = createTestBindings({
     APP_ENV: 'production',
-    APP_URL: 'https://naijapages.ng',
-    CORS_ORIGINS: 'https://naijapages.ng,https://www.naijapages.ng',
+    APP_URL: 'https://naijapages.com.ng',
+    CORS_ORIGINS: 'https://naijapages.com.ng,https://www.naijapages.com.ng',
   });
 
   const allowedRes = await app.request(
-    'https://naijapages.ng/api/health',
-    { headers: { Origin: 'https://naijapages.ng' } },
+    'https://naijapages.com.ng/api/health',
+    { headers: { Origin: 'https://naijapages.com.ng' } },
     prodEnv,
   );
-  assert.equal(allowedRes.headers.get('access-control-allow-origin'), 'https://naijapages.ng');
+  assert.equal(allowedRes.headers.get('access-control-allow-origin'), 'https://naijapages.com.ng');
 
   const blockedLocalhostRes = await app.request(
-    'https://naijapages.ng/api/health',
+    'https://naijapages.com.ng/api/health',
     { headers: { Origin: 'http://localhost:3000' } },
     prodEnv,
   );
@@ -329,8 +329,8 @@ test('Production CORS allows production origins and rejects localhost origins', 
 test('createAuth rejects missing, short, or placeholder BETTER_AUTH_SECRET in production', () => {
   const baseProdEnv = createTestBindings({
     APP_ENV: 'production',
-    APP_URL: 'https://naijapages.ng',
-    CORS_ORIGINS: 'https://naijapages.ng,https://www.naijapages.ng',
+    APP_URL: 'https://naijapages.com.ng',
+    CORS_ORIGINS: 'https://naijapages.com.ng,https://www.naijapages.com.ng',
   });
 
   assert.throws(

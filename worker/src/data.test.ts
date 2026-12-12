@@ -109,7 +109,7 @@ async function registerAndLogin(
 
 test('Phase 4 D1 end-to-end: bootstrap, listings, pagination/search, reviews aggregation, favourites, marketplace, claims, reports, bans, audit', async () => {
   const { env, dispose } = await setupEnv({
-    BOOTSTRAP_ADMIN_EMAIL: 'admin@naijapages.ng',
+    BOOTSTRAP_ADMIN_EMAIL: 'admin@naijapages.com.ng',
   });
   const app = createApp();
 
@@ -134,19 +134,19 @@ test('Phase 4 D1 end-to-end: bootstrap, listings, pagination/search, reviews agg
 
     // 2. Register Admin, Owner, Reviewer1, Reviewer2
     const adminUser = await registerAndLogin(env, {
-      email: 'admin@naijapages.ng',
+      email: 'admin@naijapages.com.ng',
       name: 'Chief Moderator',
     });
     const owner = await registerAndLogin(env, {
-      email: 'owner@naijapages.ng',
+      email: 'owner@naijapages.com.ng',
       name: 'Chidi Business',
     });
     const reviewer1 = await registerAndLogin(env, {
-      email: 'rev1@naijapages.ng',
+      email: 'rev1@naijapages.com.ng',
       name: 'Ada Reviewer',
     });
     const reviewer2 = await registerAndLogin(env, {
-      email: 'rev2@naijapages.ng',
+      email: 'rev2@naijapages.com.ng',
       name: 'Tunde Buyer',
     });
 
@@ -382,7 +382,7 @@ test('Phase 4 D1 end-to-end: bootstrap, listings, pagination/search, reviews agg
         method: 'PUT',
         headers: { 'content-type': 'application/json', cookie: adminUser.cookie },
         body: JSON.stringify({
-          contactEmail: 'hello@naijapages.ng',
+          contactEmail: 'hello@naijapages.com.ng',
           contactPhone: '+2348000000000',
           whatsapp: '2348000000000',
           address: 'Abuja',
@@ -435,7 +435,7 @@ test('Phase 4 D1 end-to-end: bootstrap, listings, pagination/search, reviews agg
           businessId: 'seed-lagos-1',
           businessName: 'Eko Heritage Hotel',
           name: 'Ada Reviewer',
-          email: 'rev1@naijapages.ng',
+          email: 'rev1@naijapages.com.ng',
           phone: '08099998888',
           role: 'Owner / Founder',
           proofNote: 'RC-987654',
@@ -535,7 +535,7 @@ test('Phase 4 D1 end-to-end: bootstrap, listings, pagination/search, reviews agg
       {
         method: 'POST',
         headers: { 'content-type': 'application/json', origin: 'http://localhost:8787' },
-        body: JSON.stringify({ email: 'rev1@naijapages.ng', password: 'NaijaPass123!' }),
+        body: JSON.stringify({ email: 'rev1@naijapages.com.ng', password: 'NaijaPass123!' }),
       },
       env,
     );
@@ -633,7 +633,7 @@ test('Phase 4 D1 end-to-end: bootstrap, listings, pagination/search, reviews agg
     );
     assert.equal(profileRes.status, 200);
     const profileJson = (await profileRes.json()) as { data: { profile: { displayName: string; email: string } } };
-    assert.equal(profileJson.data.profile.email, 'owner@naijapages.ng');
+    assert.equal(profileJson.data.profile.email, 'owner@naijapages.com.ng');
 
     const patchProfileRes = await app.request(
       'http://localhost:8787/api/v1/me/profile',

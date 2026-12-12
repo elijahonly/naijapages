@@ -590,7 +590,7 @@ test('D1 integration covers 37-state coverage priority, circuit breaker, public 
       `UPDATE discovery_sources SET permission_status = 'approved', enabled = 1, consecutive_failures = 0, circuit_open_until = NULL WHERE id = 'openstreetmap_overpass'`,
     ).run();
 
-    await updateDiscoveryBotSettings(ctx.env.DB, { globalPaused: true }, 'admin@naijapages.ng', now);
+    await updateDiscoveryBotSettings(ctx.env.DB, { globalPaused: true }, 'admin@naijapages.com.ng', now);
     const { job: pausedJob } = await createDiscoveryJob(ctx.env.DB, {
       id: 'djob_pause_test',
       sourceId: 'openstreetmap_overpass',
@@ -618,7 +618,7 @@ test('D1 integration covers 37-state coverage priority, circuit breaker, public 
       .first<{ status: string; dispatch_status: string }>();
     assert.equal(pausedJobRow?.status, 'queued');
     assert.equal(pausedJobRow?.dispatch_status, 'paused_deferred');
-    await updateDiscoveryBotSettings(ctx.env.DB, { globalPaused: false }, 'admin@naijapages.ng', now + 100);
+    await updateDiscoveryBotSettings(ctx.env.DB, { globalPaused: false }, 'admin@naijapages.com.ng', now + 100);
 
     // 4. Coverage engine prioritizes underserved states & enforces scan cooldowns
     await recordCoverageCellScan(ctx.env.DB, {
@@ -735,7 +735,7 @@ test('D1 integration covers 37-state coverage priority, circuit breaker, public 
 
     await decideAdminReviewQueueItem(
       ctx.env.DB,
-      { id: 'admin_1', email: 'admin@naijapages.ng', name: 'Admin', role: 'admin', emailVerified: true },
+      { id: 'admin_1', email: 'admin@naijapages.com.ng', name: 'Admin', role: 'admin', emailVerified: true },
       reviewTaskId,
       { action: 'restore_archived', note: 'Owner reopened branch.' },
     );
@@ -954,7 +954,7 @@ test('critical review D1 regressions: ingestion populates review queue + attribu
       () =>
         decideAdminReviewQueueItem(
           ctx.env.DB,
-          { id: 'admin_1', email: 'admin@naijapages.ng', name: 'Admin', role: 'admin', emailVerified: true },
+          { id: 'admin_1', email: 'admin@naijapages.com.ng', name: 'Admin', role: 'admin', emailVerified: true },
           dupReview!.id,
           { action: 'edit_candidate', edits: { website: 'javascript:alert(1)' } },
         ),
@@ -970,7 +970,7 @@ test('critical review D1 regressions: ingestion populates review queue + attribu
 
     await decideAdminReviewQueueItem(
       ctx.env.DB,
-      { id: 'admin_1', email: 'admin@naijapages.ng', name: 'Admin', role: 'admin', emailVerified: true },
+      { id: 'admin_1', email: 'admin@naijapages.com.ng', name: 'Admin', role: 'admin', emailVerified: true },
       uniqueReview!.id,
       { action: 'approve_publish', note: 'Verified via review queue' },
     );

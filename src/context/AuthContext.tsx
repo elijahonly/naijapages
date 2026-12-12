@@ -3,6 +3,13 @@ import { ACCOUNT_BANNED_EVENT, AUTH_EXPIRED_EVENT } from '../lib/apiClient';
 import { authClient, fetchAuthProviders } from '../lib/authClient';
 import { REQUIRE_VERIFIED_EMAIL } from '../lib/config';
 import { AuthServiceError, logError } from '../lib/errors';
+import {
+  buildGoogleCallbackUrls,
+  describeOAuthError,
+  isEmbeddedIframe,
+  isValidOAuthPopupMessage,
+  parseAuthCallbackSearch,
+} from '../lib/oauthFlow';
 import { cleanEmail, cleanText } from '../lib/security';
 import {
   fetchMyProfile,
@@ -11,6 +18,13 @@ import {
   updateMyAvatar,
   updateMyProfile,
 } from '../services/profile';
+
+export const AUTH_TOAST_EVENT = 'naijapages:auth-toast';
+
+function emitAuthToast(message: string) {
+  if (typeof window === 'undefined' || !message) return;
+  window.dispatchEvent(new CustomEvent<{ message: string }>(AUTH_TOAST_EVENT, { detail: { message } }));
+}
 
 export interface AuthUser {
   uid: string;
@@ -61,6 +75,8 @@ interface AuthContextType {
   pendingVerificationEmail: string | null;
   /** Password reset token parsed from a verified email link. */
   resetToken: string | null;
+  /** Whether the backend currently has Google OAuth credentials configured (`null` while checking). */
+  googleAuthAvailable: boolean | null;
 
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, pass: string) => Promise<void>;
@@ -147,6 +163,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [emailVerified, setEmailVerified] = useState(false);
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
   const [resetToken, setResetToken] = useState<string | null>(null);
+  const [googleAuthAvailable, setGoogleAuthAvailable] = useState<boolean | null>(null);
 
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('signin');
@@ -155,6 +172,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const seq = useRef(0);
   const currentUserRef = useRef<AuthUser | null>(null);
   currentUserRef.current = currentUser;
+  const popupCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchAuthProviders()
+      .then((providers) => {
+        if (active) setGoogleAuthAvailable(Boolean(providers.google));
+      })
+      .catch(() => {
+        if (active) setGoogleAuthAvailable(null);
+      });
+    return () => {
+      active = false;
+      popupCleanupRef.current?.();
+      popupCleanupRef.current = null;
+    };
+  }, []);
 
   const applyServerProfile = useCallback((profile: ServerUserProfile) => {
     const safePhoto =
@@ -251,16 +285,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let cancelled = false;
 
     const handleInitialState = async () => {
-      if (typeof window !== 'undefined') {
-        const params = new URLSearchParams(window.location.search);
-        const authAction = params.get('auth');
-        const token = params.get('token');
-        const errorParam = params.get('error');
+      let alreadySynced = false;
 
-        if (authAction || errorParam || token) {
-          if (authAction === 'reset-password') {
-            if (token) {
-              setResetToken(token);
+      if (typeof window !== 'undefined') {
+        const parsed = parseAuthCallbackSearch(window.location.search);
+
+        if (parsed.kind !== 'none') {
+          // Clean one-time auth callback parameters from the address bar immediately.
+          const cleanedUrl =
+            window.location.pathname +
+            (parsed.cleanedSearch ? `?${parsed.cleanedSearch}` : '') +
+            window.location.hash;
+          window.history.replaceState({}, document.title, cleanedUrl);
+
+          if (parsed.kind === 'reset-password') {
+            if (parsed.token) {
+              setResetToken(parsed.token);
               setAuthModalMode('reset');
               setAuthNotice(null);
             } else {
@@ -269,42 +309,50 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setAuthNotice('That password reset link is invalid or has expired. Request a new one below.');
             }
             setIsAuthModalOpen(true);
-          } else if (authAction === 'verified') {
-            if (errorParam) {
+          } else if (parsed.kind === 'verified') {
+            if (parsed.error) {
               setAuthModalMode('verify');
               setAuthNotice('That verification link is invalid or expired. Request a fresh link below.');
               setIsAuthModalOpen(true);
             } else {
+              alreadySynced = true;
               const verifiedUser = await syncSessionFromServer(true);
               if (cancelled) return;
               if (!verifiedUser) {
                 setAuthModalMode('signin');
                 setAuthNotice('Your email is verified. Sign in below to list businesses, post ads, and write reviews.');
                 setIsAuthModalOpen(true);
+              } else {
+                emitAuthToast('Email verified! Your NaijaPages account is ready.');
               }
             }
-          } else if (errorParam) {
+          } else if (parsed.kind === 'google-welcome' || parsed.kind === 'google-signin') {
+            alreadySynced = true;
+            const signedInUser = await syncSessionFromServer(true);
+            if (cancelled) return;
+            if (signedInUser) {
+              setIsAuthModalOpen(false);
+              setAuthNotice(null);
+              const firstName = signedInUser.displayName?.split(/\s+/)[0] || '';
+              emitAuthToast(
+                parsed.kind === 'google-welcome'
+                  ? firstName
+                    ? `Welcome to NaijaPages, ${firstName}! Your account is ready.`
+                    : 'Welcome to NaijaPages! Your account is ready.'
+                  : firstName
+                    ? `Welcome back, ${firstName}.`
+                    : 'Signed in with Google.',
+              );
+            }
+          } else if (parsed.kind === 'oauth-error') {
             setAuthModalMode('signin');
-            setAuthNotice(
-              errorParam === 'account_not_linked'
-                ? 'Could not link your Google account automatically. Sign in with your verified email first.'
-                : 'Authentication could not be completed. Please try again.',
-            );
+            setAuthNotice(describeOAuthError(parsed.error));
             setIsAuthModalOpen(true);
           }
-
-          // Clean one-time auth callback parameters from the address bar.
-          params.delete('auth');
-          params.delete('token');
-          params.delete('error');
-          const nextSearch = params.toString();
-          const cleanedUrl =
-            window.location.pathname + (nextSearch ? `?${nextSearch}` : '') + window.location.hash;
-          window.history.replaceState({}, document.title, cleanedUrl);
         }
       }
 
-      if (!cancelled) {
+      if (!cancelled && !alreadySynced) {
         await syncSessionFromServer(false);
       }
     };
@@ -363,10 +411,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signInWithGoogle = async () => {
     try {
       const providers = await fetchAuthProviders();
+      setGoogleAuthAvailable(Boolean(providers.google));
       if (!providers.google) {
         throw new AuthServiceError(
           'GOOGLE_OAUTH_NOT_CONFIGURED',
-          'Google sign-in is not configured on this server yet.',
+          'Google sign-in is not available right now. Please continue with email and password below.',
         );
       }
     } catch (err) {
@@ -374,17 +423,161 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new AuthServiceError('AUTH_BACKEND_UNAVAILABLE', 'Authentication server is unavailable.');
     }
 
-    const callbackURL = typeof window !== 'undefined' ? window.location.href : '/';
-    const errorCallbackURL = buildCallbackUrl({ auth: 'oauth-error' });
+    const usePopup = isEmbeddedIframe();
+    const { callbackURL, newUserCallbackURL, errorCallbackURL } =
+      typeof window !== 'undefined'
+        ? buildGoogleCallbackUrls(
+            window.location.origin,
+            window.location.pathname,
+            window.location.search,
+            window.location.hash,
+            usePopup,
+          )
+        : {
+            callbackURL: '/',
+            newUserCallbackURL: '/?auth=google-welcome',
+            errorCallbackURL: '/?auth=oauth-error',
+          };
 
-    const res = await authClient.signIn.social({
-      provider: 'google',
-      callbackURL,
-      errorCallbackURL,
-    });
+    let res;
+    try {
+      res = await authClient.signIn.social({
+        provider: 'google',
+        callbackURL,
+        newUserCallbackURL,
+        errorCallbackURL,
+        disableRedirect: usePopup,
+      });
+    } catch (err) {
+      logError('google sign in', err);
+      throw new AuthServiceError('AUTH_BACKEND_UNAVAILABLE', 'Authentication server is unavailable.');
+    }
+
     if (res.error) {
       throw toAuthServiceError(res.error);
     }
+
+    if (!usePopup) {
+      // Top-level browser flow: Better Auth redirects the page to Google's authorization URL.
+      return;
+    }
+
+    const authorizeUrl = (res.data as { url?: string } | null)?.url;
+    if (!authorizeUrl) {
+      throw new AuthServiceError('OAUTH_FAILED', 'Could not start Google sign-in. Please try again.');
+    }
+
+    // Embedded iframe preview flow: open Google's authorize URL directly in a popup and wait for
+    // the same-origin `/api/auth/popup-complete` postMessage (or popup close).
+    const width = 520;
+    const height = 640;
+    const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
+    const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
+    const popup = window.open(
+      authorizeUrl,
+      'naijapages_google_oauth',
+      `popup=yes,width=${width},height=${height},left=${left},top=${top},noopener=no`,
+    );
+
+    if (!popup) {
+      throw new AuthServiceError(
+        'POPUP_BLOCKED',
+        'Your browser blocked the Google sign-in window. Please allow popups for this site and try again.',
+      );
+    }
+
+    const expectedOrigin = window.location.origin;
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+
+      const cleanup = () => {
+        window.removeEventListener('message', onMessage);
+        window.clearInterval(pollTimer);
+        window.clearTimeout(timeoutTimer);
+        if (popupCleanupRef.current === cleanup) {
+          popupCleanupRef.current = null;
+        }
+      };
+
+      const finishOk = async (isNewUser: boolean) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        const user = await syncSessionFromServer(true);
+        if (user) {
+          setIsAuthModalOpen(false);
+          setAuthNotice(null);
+          const firstName = user.displayName?.split(/\s+/)[0] || '';
+          emitAuthToast(
+            isNewUser
+              ? firstName
+                ? `Welcome to NaijaPages, ${firstName}! Your account is ready.`
+                : 'Welcome to NaijaPages! Your account is ready.'
+              : firstName
+                ? `Welcome back, ${firstName}.`
+                : 'Signed in with Google.',
+          );
+          resolve();
+        } else {
+          reject(
+            new AuthServiceError(
+              'OAUTH_FAILED',
+              'Google sign-in finished, but your browser blocked the session cookie. Try opening the app in its own tab.',
+            ),
+          );
+        }
+      };
+
+      const finishErr = (code: string, message?: string) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new AuthServiceError(code, message || describeOAuthError(code)));
+      };
+
+      const onMessage = (event: MessageEvent) => {
+        if (event.source && event.source !== popup) return;
+        if (!isValidOAuthPopupMessage(event.origin, expectedOrigin, event.data)) return;
+        if (event.data.ok) {
+          void finishOk(Boolean(event.data.newUser));
+        } else {
+          finishErr(event.data.error || 'OAUTH_FAILED', describeOAuthError(event.data.error));
+        }
+      };
+
+      const pollTimer = window.setInterval(() => {
+        if (!popup.closed) return;
+        // User closed the popup or COOP severed window.opener — re-check session once before reporting cancellation.
+        window.clearInterval(pollTimer);
+        void syncSessionFromServer(true).then((user) => {
+          if (settled) return;
+          if (user) {
+            settled = true;
+            cleanup();
+            setIsAuthModalOpen(false);
+            setAuthNotice(null);
+            emitAuthToast('Signed in with Google.');
+            resolve();
+          } else {
+            finishErr('POPUP_CLOSED', describeOAuthError('popup_closed'));
+          }
+        });
+      }, 450);
+
+      const timeoutTimer = window.setTimeout(() => {
+        try {
+          if (!popup.closed) popup.close();
+        } catch {
+          // ignore
+        }
+        finishErr('OAUTH_FAILED', 'Google sign-in timed out. Please try again.');
+      }, 180_000);
+
+      popupCleanupRef.current?.();
+      popupCleanupRef.current = cleanup;
+      window.addEventListener('message', onMessage);
+    });
   };
 
   const signInWithEmail = async (email: string, pass: string) => {
@@ -591,6 +784,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       canPost,
       pendingVerificationEmail,
       resetToken,
+      googleAuthAvailable,
       signInWithGoogle,
       signInWithEmail,
       signUpWithEmail,
@@ -621,6 +815,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       canPost,
       pendingVerificationEmail,
       resetToken,
+      googleAuthAvailable,
       isAuthModalOpen,
       authModalMode,
       authNotice,

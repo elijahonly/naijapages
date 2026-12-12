@@ -76,9 +76,16 @@ export function authErrorMessage(err: unknown): string {
     case 'ACCOUNT_BANNED':
       return 'This account has been suspended. Please contact support if you think this is a mistake.';
     case 'GOOGLE_OAUTH_NOT_CONFIGURED':
-      return 'Google sign-in is not configured on this server yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to Worker secrets, or sign in with email and password.';
+      return 'Google sign-in is not available right now. Please continue with email and password below.';
+    case 'POPUP_BLOCKED':
+      return 'Your browser blocked the Google sign-in window. Please allow popups for this site and try again.';
+    case 'POPUP_CLOSED':
+    case 'OAUTH_CANCELLED':
+      return 'Google sign-in was cancelled. Try again or continue with email and password.';
+    case 'OAUTH_FAILED':
+      return 'Could not complete Google sign-in. Please try again or use email and password.';
     case 'ACCOUNT_NOT_LINKED':
-      return 'Could not automatically link this Google account. Sign in with your verified email first or contact support.';
+      return 'An unverified email/password account already uses this email. Sign in with your email and verify it first, then try Google again.';
     case 'TOO_MANY_REQUESTS':
     case 'RATE_LIMIT_EXCEEDED':
       return 'Too many attempts. Please wait a minute and try again.';

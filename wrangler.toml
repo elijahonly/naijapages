@@ -22,11 +22,11 @@ run_worker_first = ["/api/*"]
 [vars]
 APP_ENV = "production"
 APP_NAME = "NaijaPages"
-APP_URL = "https://naijapages.ng"
-CORS_ORIGINS = "https://naijapages.ng,https://www.naijapages.ng"
+APP_URL = "https://naijapages.com.ng"
+CORS_ORIGINS = "https://naijapages.com.ng,https://www.naijapages.com.ng"
 REQUIRE_VERIFIED_EMAIL = "true"
 # Leave empty to serve public media from same-origin `/api/media/*` until a
-# custom R2 public domain (e.g. "https://media.naijapages.ng") is attached.
+# custom R2 public domain (e.g. "https://media.naijapages.com.ng") is attached.
 R2_PUBLIC_BASE_URL = ""
 # Business discovery controls — disabled by default so deploys never start discovery automatically.
 DISCOVERY_ENABLED = "false"
@@ -38,7 +38,7 @@ DISCOVERY_STALE_JOB_TIMEOUT_MS = "900000"
 DISCOVERY_MAX_QUEUED_BACKLOG = "100"
 # OpenStreetMap Overpass connector — leave empty until a permitted endpoint is configured.
 OSM_OVERPASS_URL = ""
-OSM_USER_AGENT = "NaijaPagesDiscovery/1.0 (+https://naijapages.ng)"
+OSM_USER_AGENT = "NaijaPagesDiscovery/1.0 (+https://naijapages.com.ng)"
 OSM_REQUEST_TIMEOUT_MS = "20000"
 OSM_MAX_RESPONSE_BYTES = "5242880"
 
@@ -85,11 +85,11 @@ name = "naijapages"
 [env.production.vars]
 APP_ENV = "production"
 APP_NAME = "NaijaPages"
-APP_URL = "https://naijapages.ng"
-CORS_ORIGINS = "https://naijapages.ng,https://www.naijapages.ng"
+APP_URL = "https://naijapages.com.ng"
+CORS_ORIGINS = "https://naijapages.com.ng,https://www.naijapages.com.ng"
 REQUIRE_VERIFIED_EMAIL = "true"
 # Leave empty to serve public media via `/api/media/*`, or set to your connected
-# R2 custom domain (e.g. "https://media.naijapages.ng").
+# R2 custom domain (e.g. "https://media.naijapages.com.ng").
 R2_PUBLIC_BASE_URL = ""
 # Business discovery controls — disabled by default; requires explicit opt-in.
 DISCOVERY_ENABLED = "false"
@@ -100,7 +100,7 @@ DISCOVERY_MAX_ATTEMPTS = "3"
 DISCOVERY_STALE_JOB_TIMEOUT_MS = "900000"
 DISCOVERY_MAX_QUEUED_BACKLOG = "100"
 OSM_OVERPASS_URL = ""
-OSM_USER_AGENT = "NaijaPagesDiscovery/1.0 (+https://naijapages.ng)"
+OSM_USER_AGENT = "NaijaPagesDiscovery/1.0 (+https://naijapages.com.ng)"
 OSM_REQUEST_TIMEOUT_MS = "20000"
 OSM_MAX_RESPONSE_BYTES = "5242880"
 
@@ -160,7 +160,7 @@ DISCOVERY_STALE_JOB_TIMEOUT_MS = "900000"
 DISCOVERY_MAX_QUEUED_BACKLOG = "100"
 # For small local pilots, set a permitted Overpass endpoint in .dev.vars or override here.
 OSM_OVERPASS_URL = ""
-OSM_USER_AGENT = "NaijaPagesDiscovery/1.0 (+https://naijapages.ng)"
+OSM_USER_AGENT = "NaijaPagesDiscovery/1.0 (+https://naijapages.com.ng)"
 OSM_REQUEST_TIMEOUT_MS = "20000"
 OSM_MAX_RESPONSE_BYTES = "5242880"
 

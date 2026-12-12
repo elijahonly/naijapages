@@ -77,7 +77,7 @@ Enter selects, Escape clears; Ctrl/Cmd + scroll zooms (plain scrolling is never 
   nothing is invented, and states with no listings say so.
 - **Debug / testing:** append `?atlas=svg|low|medium|high` to force a renderer or quality tier.
 - **SEO:** `vite build` also writes `sitemap.xml` and `robots.txt` (state, category and static pages). Set
-  `VITE_SITE_URL` to your production origin (default `https://naijapages.ng`) so canonical URLs, Open Graph tags and
+  `VITE_SITE_URL` to your production origin (default `https://naijapages.com.ng`) so canonical URLs, Open Graph tags and
   the sitemap point at the right host.
 
 ## Project layout

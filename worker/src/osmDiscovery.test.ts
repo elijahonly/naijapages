@@ -506,7 +506,7 @@ test('OSM element normalization handles nodes, ways, relations, missing fields a
 test('OSM adapter handles HTTP 429 (Retry-After), 400/403/404, 5xx, timeouts, malformed JSON, oversized bodies, and KV caching', async () => {
   const baseEnv: Partial<Bindings> = {
     OSM_OVERPASS_URL: FIXTURE_ENDPOINT,
-    OSM_USER_AGENT: 'NaijaPagesDiscoveryTest/1.0 (+https://naijapages.ng)',
+    OSM_USER_AGENT: 'NaijaPagesDiscoveryTest/1.0 (+https://naijapages.com.ng)',
     OSM_REQUEST_TIMEOUT_MS: '5000',
     OSM_MAX_RESPONSE_BYTES: '65536',
   };
@@ -655,7 +655,7 @@ test('OSM adapter handles HTTP 429 (Retry-After), 400/403/404, 5xx, timeouts, ma
   assert.equal(first.cached, false);
   assert.equal(first.candidates.length, 3);
   assert.equal(first.rejectedCount, 6);
-  assert.equal(observedUserAgent, 'NaijaPagesDiscoveryTest/1.0 (+https://naijapages.ng)');
+  assert.equal(observedUserAgent, 'NaijaPagesDiscoveryTest/1.0 (+https://naijapages.com.ng)');
 
   const second = await osmSourceAdapter.discover(
     { bbox: VICTORIA_ISLAND_BBOX },
@@ -713,7 +713,7 @@ test('End-to-end OSM queue execution stores unverified candidates, ODbL evidence
       DISCOVERY_DRY_RUN: 'false',
       DISCOVERY_MAX_ATTEMPTS: '3',
       OSM_OVERPASS_URL: FIXTURE_ENDPOINT,
-      OSM_USER_AGENT: 'NaijaPagesDiscoveryTest/1.0 (+https://naijapages.ng)',
+      OSM_USER_AGENT: 'NaijaPagesDiscoveryTest/1.0 (+https://naijapages.com.ng)',
     };
 
     const t1 = Date.UTC(2026, 9, 15, 12, 0, 0);

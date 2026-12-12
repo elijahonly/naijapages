@@ -42,7 +42,7 @@ export const REGISTRY_FEED_ATTRIBUTION: SourceAttribution = {
   sourceName: 'Authorised Nigerian Business Registry / Chamber Open Feed',
   sourceType: 'public_registry',
   licenceName: 'Authorised Open Government / Partner Data Licence',
-  licenceUrl: 'https://naijapages.ng/data-sources',
+  licenceUrl: 'https://naijapages.com.ng/data-sources',
   attributionText: 'Authorised Nigerian public business registry / chamber feed',
   permittedUsage:
     'Permitted only for explicitly approved government registries, chambers of commerce, or licensed partner feeds whose licence allows directory republication.',
@@ -272,7 +272,7 @@ export class RegistryFeedSourceAdapter implements DiscoverySourceAdapter {
       const res = await safeExternalFetch(safeUrl, {
         fetchImpl: opts.fetchImpl,
         headers: {
-          'User-Agent': (env.OSM_USER_AGENT || 'NaijaPagesDiscovery/1.0 (+https://naijapages.ng)').trim(),
+          'User-Agent': (env.OSM_USER_AGENT || 'NaijaPagesDiscovery/1.0 (+https://naijapages.com.ng)').trim(),
           Accept: 'application/json',
         },
         timeoutMs: 8_000,
@@ -329,7 +329,7 @@ export class RegistryFeedSourceAdapter implements DiscoverySourceAdapter {
       const res = await safeExternalFetch(feedUrl, {
         fetchImpl: opts.fetchImpl,
         headers: {
-          'User-Agent': (env.OSM_USER_AGENT || 'NaijaPagesDiscovery/1.0 (+https://naijapages.ng)').trim(),
+          'User-Agent': (env.OSM_USER_AGENT || 'NaijaPagesDiscovery/1.0 (+https://naijapages.com.ng)').trim(),
           Accept: 'application/json',
         },
         timeoutMs: 15_000,

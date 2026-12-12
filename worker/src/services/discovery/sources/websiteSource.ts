@@ -333,7 +333,7 @@ export class WebsiteStructuredSourceAdapter implements DiscoverySourceAdapter {
       const res = await safeExternalFetch(safeUrl, {
         fetchImpl: opts.fetchImpl,
         headers: {
-          'User-Agent': (env.OSM_USER_AGENT || 'NaijaPagesDiscovery/1.0 (+https://naijapages.ng)').trim(),
+          'User-Agent': (env.OSM_USER_AGENT || 'NaijaPagesDiscovery/1.0 (+https://naijapages.com.ng)').trim(),
           Accept: 'text/html, application/xhtml+xml',
         },
         timeoutMs: 8_000,
@@ -376,7 +376,7 @@ export class WebsiteStructuredSourceAdapter implements DiscoverySourceAdapter {
       const res = await safeExternalFetch(targetUrl, {
         fetchImpl: opts.fetchImpl,
         headers: {
-          'User-Agent': (env.OSM_USER_AGENT || 'NaijaPagesDiscovery/1.0 (+https://naijapages.ng)').trim(),
+          'User-Agent': (env.OSM_USER_AGENT || 'NaijaPagesDiscovery/1.0 (+https://naijapages.com.ng)').trim(),
           Accept: 'text/html, application/xhtml+xml',
         },
         timeoutMs: 12_000,

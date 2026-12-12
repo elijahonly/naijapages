@@ -39,7 +39,7 @@ test('Optional live OpenStreetMap Overpass pilot query (explicit opt-in only)', 
     {
       OSM_OVERPASS_URL: endpoint,
       OSM_USER_AGENT:
-        process.env.OSM_USER_AGENT ?? 'NaijaPagesDiscoveryPilot/1.0 (+https://naijapages.ng)',
+        process.env.OSM_USER_AGENT ?? 'NaijaPagesDiscoveryPilot/1.0 (+https://naijapages.com.ng)',
       OSM_REQUEST_TIMEOUT_MS: process.env.OSM_REQUEST_TIMEOUT_MS ?? '20000',
     },
     { skipCache: true },

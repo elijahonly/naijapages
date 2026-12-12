@@ -57,7 +57,7 @@ All OSM settings are non-secret Worker environment variables defined in `wrangle
 | Variable | Default | Purpose |
 |---|---|---|
 | `OSM_OVERPASS_URL` | `""` (unset) | Permitted Overpass-compatible `/api/interpreter` endpoint URL. Intentionally empty by default so no public endpoint is called without explicit operator configuration. |
-| `OSM_USER_AGENT` | `NaijaPagesDiscovery/1.0 (+https://naijapages.ng)` | Honest identifying `User-Agent` sent on every request. |
+| `OSM_USER_AGENT` | `NaijaPagesDiscovery/1.0 (+https://naijapages.com.ng)` | Honest identifying `User-Agent` sent on every request. |
 | `OSM_REQUEST_TIMEOUT_MS` | `20000` | Request abort timeout in milliseconds (clamped to `1000..30000`). |
 | `OSM_MAX_RESPONSE_BYTES` | `5242880` | Maximum response payload size in bytes (5 MiB default, hard-capped at 10 MiB). |
 

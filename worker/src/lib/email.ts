@@ -142,7 +142,7 @@ export async function sendTransactionalEmail(
   }
 
   const apiKey = env.RESEND_API_KEY?.trim();
-  const from = env.EMAIL_FROM?.trim() || 'NaijaPages <noreply@naijapages.ng>';
+  const from = env.EMAIL_FROM?.trim() || 'NaijaPages <noreply@naijapages.com.ng>';
 
   if (!apiKey) {
     if (env.APP_ENV === 'production') {

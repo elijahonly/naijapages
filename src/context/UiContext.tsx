@@ -12,7 +12,7 @@ import { useTheme } from '../hooks/useTheme';
 import { navigate, replaceQuery, useQueryParams } from '../lib/router';
 import { addFavourite, removeFavourite, submitAd, submitBusiness, syncFavourites, updateMyBusiness, type AdInput, type BusinessInput } from '../services/content';
 import type { Business, MarketplaceItem } from '../types';
-import { useAuth } from './AuthContext';
+import { AUTH_TOAST_EVENT, useAuth } from './AuthContext';
 import { useData } from './DataContext';
 
 export interface UiApi {
@@ -75,6 +75,15 @@ export function UiProvider({ children }: { children: ReactNode }) {
     toastTimer.current = window.setTimeout(() => setToastMessage(null), 4500);
   }, []);
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+
+  useEffect(() => {
+    const onAuthToast = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail;
+      if (detail?.message) toast(detail.message);
+    };
+    window.addEventListener(AUTH_TOAST_EVENT, onAuthToast);
+    return () => window.removeEventListener(AUTH_TOAST_EVENT, onAuthToast);
+  }, [toast]);
 
   // Sync device bookmarks with the account's favourites when signed in.
   useEffect(() => {
