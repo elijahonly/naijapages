@@ -43,7 +43,7 @@ export function CategoryIndex() {
       <Container>
         <SectionHeading
           id="categories-title"
-          title="Browse by category"
+          title="Browse businesses by category"
           description="Every business on NaijaPages belongs to one of these. Pick one to see who is listed, state by state."
           action={
             <Link to={paths.explore} className="text-sm font-semibold text-ink-900 underline decoration-ink-300 underline-offset-[6px] transition hover:decoration-jade-600 dark:text-white">

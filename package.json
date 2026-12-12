@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit && tsc -p worker/tsconfig.json --noEmit",
-    "test:web": "tsx --test config/seo-routes.test.ts scripts/build-nigeria-geo.test.ts src/components/map/atlas.test.ts src/data/geo/nigeriaGeo.test.ts src/lib/router.test.ts src/lib/search.test.ts src/lib/seo.test.ts",
+    "test:web": "tsx --test config/seo-routes.test.ts scripts/build-nigeria-geo.test.ts src/components/map/atlas.test.ts src/data/geo/nigeriaGeo.test.ts src/data/marketplaceData.test.ts src/lib/router.test.ts src/lib/search.test.ts src/lib/seo.test.ts",
     "geo:build": "tsx scripts/build-nigeria-geo.ts",
     "cf:typecheck": "tsc -p worker/tsconfig.json --noEmit",
     "cf:test": "tsx --test src/lib/localFallback.test.ts src/lib/qrCode.test.ts src/services/directory.test.ts worker/src/worker.test.ts worker/src/auth.test.ts worker/src/data.test.ts worker/src/media.test.ts worker/src/discovery.test.ts worker/src/discoveryOrchestration.test.ts worker/src/osmDiscovery.test.ts worker/src/discoveryIntelligence.test.ts worker/src/discoveryEndToEnd.test.ts scripts/migration/migration.test.ts scripts/cleanup-synthetic-d1.test.ts",

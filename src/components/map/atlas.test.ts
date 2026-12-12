@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { decodeNigeriaGeo } from '../../data/geo/nigeriaGeo.ts';
 import raw from '../../data/geo/nigeriaStates.json' with { type: 'json' };
 import type { NigeriaGeoFile } from '../../data/geo/types.ts';
+import { loopArea, loopLength, nationalOutline, rotateLoopTo, simplifyLoop } from './atlasOutline.ts';
 import { intensityFor, maxCount, mixHex } from './atlasPalette.ts';
 import { nearestInDirection } from './atlasNavigation.ts';
 import { planAtlas } from './atlasSupport.ts';
@@ -83,5 +84,62 @@ describe('data-driven visuals', () => {
   it('mixes colours linearly', () => {
     assert.equal(mixHex('#000000', '#ffffff', 0.5), '#808080');
     assert.equal(mixHex('#102030', '#102030', 0.7), '#102030');
+  });
+});
+
+describe('nationalOutline', () => {
+  const loops = nationalOutline(geo);
+  const main = loops[0];
+  const q = geo.meta.precision;
+  const id = (x: number, y: number) => `${Math.round(x / q)},${Math.round(y / q)}`;
+
+  it('traces one main loop around the whole country, land on its left', () => {
+    assert.ok(loops.length >= 1);
+    assert.ok(loopArea(main) > 0, 'counter-clockwise');
+    const [minX, minY, maxX, maxY] = geo.meta.bounds;
+    let lo = [Infinity, Infinity];
+    let hi = [-Infinity, -Infinity];
+    for (let i = 0; i < main.length; i += 2) {
+      lo = [Math.min(lo[0], main[i]), Math.min(lo[1], main[i + 1])];
+      hi = [Math.max(hi[0], main[i]), Math.max(hi[1], main[i + 1])];
+    }
+    const eps = 0.002;
+    assert.ok(Math.abs(lo[0] - minX) < eps && Math.abs(hi[0] - maxX) < eps, 'spans the national width');
+    assert.ok(Math.abs(lo[1] - minY) < eps && Math.abs(hi[1] - maxY) < eps, 'spans the national height');
+    // Far more area than any single state: it is the country, not one state's ring.
+    const biggestState = Math.max(...geo.states.map((s) => s.area));
+    assert.ok(loopArea(main) > biggestState * 5);
+  });
+
+  it('drops every internal border (the landlocked FCT contributes nothing)', () => {
+    const outline = new Set<string>();
+    for (const loop of loops) for (let i = 0; i < loop.length; i += 2) outline.add(id(loop[i], loop[i + 1]));
+    const fct = geo.byKey.get('fct')!;
+    let onOutline = 0;
+    for (const rings of fct.polygons) for (const ring of rings) for (let i = 0; i < ring.length; i += 2) if (outline.has(id(ring[i], ring[i + 1]))) onOutline += 1;
+    assert.equal(onOutline, 0);
+    // Coastal Lagos does touch it.
+    const lagos = geo.byKey.get('lagos')!;
+    let lagosOnOutline = 0;
+    for (const rings of lagos.polygons) for (const ring of rings) for (let i = 0; i < ring.length; i += 2) if (outline.has(id(ring[i], ring[i + 1]))) lagosOnOutline += 1;
+    assert.ok(lagosOnOutline > 10, `Lagos vertices on the outline: ${lagosOnOutline}`);
+  });
+
+  it('simplifies without changing direction or losing the shape', () => {
+    const simple = simplifyLoop(main, 0.0015);
+    assert.ok(simple.length < main.length);
+    assert.ok(simple.length >= 60, `kept ${simple.length / 2} vertices`);
+    assert.ok(loopArea(simple) > 0);
+    assert.ok(Math.abs(loopArea(simple) - loopArea(main)) / loopArea(main) < 0.02);
+  });
+
+  it('can start the loop anywhere without changing it', () => {
+    const lagos = geo.byKey.get('lagos')!.anchor;
+    const turned = rotateLoopTo(main, lagos[0], lagos[1]);
+    assert.equal(turned.length, main.length);
+    assert.ok(Math.abs(loopLength(turned) - loopLength(main)) < 1e-6);
+    assert.ok(Math.abs(loopArea(turned) - loopArea(main)) < 1e-9);
+    const d = Math.hypot(turned[0] - lagos[0], turned[1] - lagos[1]);
+    assert.ok(d < 0.06, `starts near Lagos (${d.toFixed(3)})`);
   });
 });

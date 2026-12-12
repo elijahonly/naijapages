@@ -12,9 +12,9 @@ import { Button } from '../ui/Button';
 
 export const PRIMARY_NAV: ReadonlyArray<{ label: string; to: string; routes: RouteName[] }> = [
   { label: 'Explore', to: paths.explore, routes: ['explore', 'category'] },
+  { label: 'Marketplace', to: paths.marketplace, routes: ['marketplace'] },
   { label: 'Categories', to: '/#categories', routes: [] },
   { label: 'Locations', to: paths.states, routes: ['states', 'state'] },
-  { label: 'Marketplace', to: paths.marketplace, routes: ['marketplace'] },
 ];
 
 export function initialsOf(name?: string | null, email?: string | null): string {

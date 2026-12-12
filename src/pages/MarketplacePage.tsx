@@ -6,12 +6,15 @@ import { Container } from '../components/ui/Container';
 import { PageBand } from '../components/ui/PageBand';
 import { useData } from '../context/DataContext';
 import { useUi } from '../context/UiContext';
-import { paths } from '../lib/router';
+import { marketplaceCategoryFromParam } from '../data/marketplaceData';
+import { paths, useQueryParams } from '../lib/router';
 import { breadcrumbJsonLd, useSeo } from '../lib/seo';
 
 export function MarketplacePage() {
   const { marketplaceItems, businesses } = useData();
   const ui = useUi();
+  // `?category=phones-tablets` (from the homepage's category tiles) opens the marketplace on that category.
+  const category = marketplaceCategoryFromParam(useQueryParams().get('category')) ?? 'All';
 
   useSeo({
     title: 'Marketplace: buy and sell across Nigeria | NaijaPages',
@@ -34,6 +37,8 @@ export function MarketplacePage() {
       </PageBand>
       <Container className="py-8 sm:py-10">
         <MarketplaceView
+          key={category}
+          initialCategory={category}
           items={marketplaceItems}
           businesses={businesses}
           onSelectItem={ui.openProduct}

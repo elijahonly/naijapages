@@ -1,3 +1,4 @@
+import { ArrowRight, ShoppingBag } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useData } from '../../context/DataContext';
 import { getStateByKey } from '../../lib/places';
@@ -16,8 +17,9 @@ import { StateCard } from './StateCard';
  * Everything on the map comes from the real directory; with no listings it is a calm, even relief.
  */
 export function Hero() {
-  const { businesses } = useData();
+  const { businesses, marketplaceItems } = useData();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const adCount = useMemo(() => marketplaceItems.filter((i) => !i.status || i.status === 'active').length, [marketplaceItems]);
 
   const summaries = useMemo(() => summariseByState(businesses), [businesses]);
   const stats = useMemo(() => toMapStats(summaries), [summaries]);
@@ -46,6 +48,30 @@ export function Hero() {
               </Link>
             ))}
           </p>
+
+          {/* The second way in: the marketplace. A glass card rather than a button, so search keeps the hero's one brass action. */}
+          <Link
+            to={paths.marketplace}
+            className="market-sheen group mt-7 flex max-w-xl items-center gap-4 rounded-2xl bg-white/[0.06] p-3 pr-5 ring-1 ring-inset ring-white/[0.12] backdrop-blur-md transition-[background-color,box-shadow] duration-300 hover:bg-white/[0.1] hover:ring-brass-400/50 sm:mt-8 lg:max-w-[28rem]"
+          >
+            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-brass-400/15 text-brass-300 ring-1 ring-inset ring-brass-300/25 transition-colors group-hover:bg-brass-400 group-hover:text-ink-950">
+              <ShoppingBag className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[15px] font-semibold text-ivory">Shop the NaijaPages Marketplace</span>
+              <span className="mt-0.5 block truncate text-[13px] text-ivory/60">
+                {adCount > 0 ? (
+                  <>
+                    {adCount.toLocaleString('en-NG')} {adCount === 1 ? 'ad' : 'ads'} for sale
+                    <span className="hidden sm:inline">: phones, cars, fashion and more</span>
+                  </>
+                ) : (
+                  'Phones, cars, fashion and more'
+                )}
+              </span>
+            </span>
+            <ArrowRight className="h-4 w-4 shrink-0 text-ivory/55 transition group-hover:translate-x-0.5 group-hover:text-brass-300" aria-hidden="true" />
+          </Link>
         </div>
       </Container>
 

@@ -145,6 +145,44 @@
   }
 }
 
+/* City lights on the SVG map breathe gently, each a little out of step with the next. */
+.atlas-twinkle {
+  animation: atlas-twinkle 3.4s ease-in-out infinite;
+}
+@keyframes atlas-twinkle {
+  0%,
+  100% {
+    opacity: 0.7;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* The marketplace callout in the hero: a slow sheen passes over it now and then, so it reads as something to press. */
+.market-sheen {
+  position: relative;
+  overflow: hidden;
+}
+.market-sheen::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 35%, rgb(255 236 190 / 0.14) 50%, transparent 65%);
+  transform: translateX(-100%);
+  animation: market-sheen 7s var(--ease-soft) 2.6s infinite;
+  pointer-events: none;
+}
+@keyframes market-sheen {
+  0% {
+    transform: translateX(-100%);
+  }
+  22%,
+  100% {
+    transform: translateX(100%);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
