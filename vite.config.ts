@@ -24,7 +24,14 @@ function securityPlugin(): Plugin {
     generateBundle() {
       if (disabled) return;
       const lines = ['/*', ...Object.entries(securityHeaders(firebaseConfig.authDomain)).map(([k, v]) => `  ${k}: ${v}`)];
-      lines.push('/assets/*', '  Cache-Control: public, max-age=31536000, immutable', '/index.html', '  Cache-Control: no-cache');
+      lines.push(
+        '/assets/*',
+        '  Cache-Control: public, max-age=31536000, immutable',
+        '/data/verified-businesses/*',
+        '  Cache-Control: public, max-age=3600, stale-while-revalidate=86400',
+        '/index.html',
+        '  Cache-Control: no-cache',
+      );
       this.emitFile({type: 'asset', fileName: '_headers', source: lines.join('\n') + '\n'});
     },
   };

@@ -158,13 +158,31 @@ async function fetchPublishedDiscoveredBusinesses(
   }
 }
 
-export async function getPublicBootstrap(db: D1Database) {
-  const [bizRes, discRows, adRes, ovrRes, settingsRow, categories] = await Promise.all([
-    db
-      .prepare(
-        `SELECT * FROM businesses WHERE status = 'approved' ORDER BY created_at DESC LIMIT 25000`,
-      )
-      .all<BusinessDbRow>(),
+export async function getPublicBootstrap(
+  db: D1Database,
+  options: { excludeUnmodifiedVerifiedDirectory?: boolean } = {},
+) {
+  const excludeStaticVerified = Boolean(options.excludeUnmodifiedVerifiedDirectory);
+  const businessQuery = excludeStaticVerified
+    ? `SELECT * FROM businesses
+       WHERE status = 'approved'
+         AND (owner_id != 'naijapages_verified_directory' OR reviews_count > 0 OR claimed = 1 OR updated_at != created_at)
+       ORDER BY created_at DESC
+       LIMIT 5000`
+    : `SELECT * FROM businesses WHERE status = 'approved' ORDER BY created_at DESC LIMIT 25000`;
+
+  const removedPromise = excludeStaticVerified
+    ? db
+        .prepare(
+          `SELECT id FROM businesses WHERE owner_id = 'naijapages_verified_directory' AND status != 'approved'`,
+        )
+        .all<{ id: string }>()
+        .then((res) => (res.results ?? []).map((r) => r.id))
+        .catch(() => [] as string[])
+    : Promise.resolve([] as string[]);
+
+  const [bizRes, discRows, adRes, ovrRes, settingsRow, categories, removedBusinessIds] = await Promise.all([
+    db.prepare(businessQuery).all<BusinessDbRow>(),
     fetchPublishedDiscoveredBusinesses(db, {}, 300),
     db
       .prepare(
@@ -179,6 +197,7 @@ export async function getPublicBootstrap(db: D1Database) {
     db.prepare('SELECT * FROM listing_overrides').all<OverrideDbRow>(),
     db.prepare("SELECT * FROM site_settings WHERE id = 'site'").first<SettingsDbRow>(),
     listCategories(db),
+    removedPromise,
   ]);
 
   return {
@@ -186,6 +205,7 @@ export async function getPublicBootstrap(db: D1Database) {
       ...bizRes.results.map(mapBusinessRow),
       ...discRows.map(mapPublishedDiscoveredBusinessRow),
     ],
+    removedBusinessIds,
     marketplaceItems: adRes.results.map(mapMarketplaceRow),
     overrides: ovrRes.results.map(mapOverrideRow),
     settings: mapSettingsRow(settingsRow),

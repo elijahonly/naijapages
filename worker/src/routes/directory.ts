@@ -18,6 +18,10 @@ import {
   syncFavourites,
   updateBusinessByOwner,
 } from '../services/directoryService';
+import {
+  getSeedSyncStatus,
+  syncVerifiedDirectoryStep,
+} from '../services/seedSyncService';
 import type { AppEnv } from '../types';
 
 export const directoryRoutes = new Hono<AppEnv>();
@@ -33,7 +37,9 @@ function getWorkerEdgeCache(): Cache | null {
 
 directoryRoutes.get('/bootstrap', async (c) => {
   try {
+    const seedStatus = await getSeedSyncStatus(c.env);
     const bypassCache =
+      !seedStatus.synced ||
       c.req.header('cache-control')?.includes('no-cache') ||
       c.req.query('fresh') === '1';
     const edgeCache = bypassCache ? null : getWorkerEdgeCache();
@@ -46,11 +52,33 @@ directoryRoutes.get('/bootstrap', async (c) => {
       }
     }
 
-    const data = await getPublicBootstrap(c.env.DB);
-    const response = jsonOk(c, data);
-    response.headers.set('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+    if (seedStatus.available && !seedStatus.synced) {
+      try {
+        c.executionCtx.waitUntil(
+          syncVerifiedDirectoryStep(c.env, 1).catch((err) => {
+            console.error('[seed-sync] background step failed:', err instanceof Error ? err.message : err);
+          }),
+        );
+      } catch {
+        // Ignore in unit test environments without ExecutionContext
+      }
+    }
 
-    if (edgeCache && cacheKey) {
+    const data = await getPublicBootstrap(c.env.DB, {
+      excludeUnmodifiedVerifiedDirectory: seedStatus.available,
+    });
+    const response = jsonOk(c, {
+      ...data,
+      verifiedCatalog: seedStatus.available ? seedStatus : undefined,
+    });
+    response.headers.set(
+      'Cache-Control',
+      seedStatus.synced
+        ? 'public, max-age=60, s-maxage=300, stale-while-revalidate=600'
+        : 'no-store',
+    );
+
+    if (edgeCache && cacheKey && seedStatus.synced) {
       try {
         c.executionCtx.waitUntil(edgeCache.put(cacheKey, response.clone()));
       } catch {
@@ -58,6 +86,17 @@ directoryRoutes.get('/bootstrap', async (c) => {
       }
     }
 
+    return response;
+  } catch (err) {
+    return handleRouteError(c, err);
+  }
+});
+
+directoryRoutes.post('/sync-step', async (c) => {
+  try {
+    const result = await syncVerifiedDirectoryStep(c.env, 1);
+    const response = jsonOk(c, result);
+    response.headers.set('Cache-Control', 'no-store');
     return response;
   } catch (err) {
     return handleRouteError(c, err);

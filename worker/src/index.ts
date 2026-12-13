@@ -11,6 +11,7 @@ import {
   handleDiscoveryQueueBatch,
   handleDiscoveryScheduled,
 } from './services/discovery';
+import { syncVerifiedDirectoryStep } from './services/seedSyncService';
 import type { AppEnv, Bindings, DiscoveryQueueMessage } from './types';
 
 export function createApp(): Hono<AppEnv> {
@@ -64,7 +65,12 @@ const worker: ExportedHandler<Bindings, DiscoveryQueueMessage> = {
     await handleDiscoveryQueueBatch(batch, env, ctx);
   },
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(handleDiscoveryScheduled(controller, env, ctx));
+    ctx.waitUntil(
+      Promise.allSettled([
+        syncVerifiedDirectoryStep(env, 18),
+        handleDiscoveryScheduled(controller, env, ctx),
+      ]),
+    );
   },
 };
 
