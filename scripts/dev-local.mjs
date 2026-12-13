@@ -103,10 +103,10 @@ async function main() {
   if (!workerAlreadyUp) {
     ensureAssetsDirectory();
 
-    // Apply local D1 migrations idempotently so all auth & directory tables exist.
+    // Apply local D1 schema migrations and verified business seeds idempotently.
     const migrate = spawnSync(
-      WRANGLER_BIN,
-      ['d1', 'migrations', 'apply', 'DB', '--env', 'development', '--local'],
+      process.execPath,
+      [path.join(ROOT, 'scripts', 'sync-d1.mjs'), '--local', '--env', 'development'],
       {
         cwd: ROOT,
         stdio: 'inherit',
@@ -114,7 +114,7 @@ async function main() {
       },
     );
     if (migrate.status !== 0) {
-      console.warn('[dev-local] Warning: local D1 migration returned non-zero exit code:', migrate.status);
+      console.warn('[dev-local] Warning: local D1 sync returned non-zero exit code:', migrate.status);
     }
 
     let workerExited = false;

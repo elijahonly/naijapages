@@ -22,10 +22,43 @@ import type { AppEnv } from '../types';
 
 export const directoryRoutes = new Hono<AppEnv>();
 
+function getWorkerEdgeCache(): Cache | null {
+  try {
+    const cacheStorage = (globalThis as unknown as { caches?: { default?: Cache } }).caches;
+    return cacheStorage?.default ?? null;
+  } catch {
+    return null;
+  }
+}
+
 directoryRoutes.get('/bootstrap', async (c) => {
   try {
+    const bypassCache =
+      c.req.header('cache-control')?.includes('no-cache') ||
+      c.req.query('fresh') === '1';
+    const edgeCache = bypassCache ? null : getWorkerEdgeCache();
+    const cacheKey = edgeCache ? new Request(c.req.url, { method: 'GET' }) : null;
+
+    if (edgeCache && cacheKey) {
+      const cached = await edgeCache.match(cacheKey);
+      if (cached) {
+        return cached;
+      }
+    }
+
     const data = await getPublicBootstrap(c.env.DB);
-    return jsonOk(c, data);
+    const response = jsonOk(c, data);
+    response.headers.set('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+
+    if (edgeCache && cacheKey) {
+      try {
+        c.executionCtx.waitUntil(edgeCache.put(cacheKey, response.clone()));
+      } catch {
+        // Ignore in unit test environments without ExecutionContext
+      }
+    }
+
+    return response;
   } catch (err) {
     return handleRouteError(c, err);
   }
@@ -37,7 +70,9 @@ directoryRoutes.get('/categories', async (c) => {
     const kind =
       rawKind === 'directory' || rawKind === 'marketplace' ? rawKind : undefined;
     const items = await listCategories(c.env.DB, kind);
-    return jsonOk(c, { items });
+    const response = jsonOk(c, { items });
+    response.headers.set('Cache-Control', 'public, max-age=300, s-maxage=900');
+    return response;
   } catch (err) {
     return handleRouteError(c, err);
   }

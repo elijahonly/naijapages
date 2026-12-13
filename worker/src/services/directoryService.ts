@@ -317,13 +317,28 @@ export async function listBusinesses(
     };
   }
 
-  const [memberRows, discRows] = await Promise.all([
-    db
-      .prepare(`SELECT * FROM businesses ${whereSql} ${orderSql} LIMIT 25000`)
-      .bind(...binds)
-      .all<BusinessDbRow>(),
-    fetchPublishedDiscoveredBusinesses(db, params, 500),
-  ]);
+  const offset = (page - 1) * pageSize;
+  const discRows = await fetchPublishedDiscoveredBusinesses(db, params, 500);
+
+  if (discRows.length === 0) {
+    const totalPages = Math.max(1, Math.ceil(memberTotal / pageSize));
+    const listRes = await db
+      .prepare(`SELECT * FROM businesses ${whereSql} ${orderSql} LIMIT ? OFFSET ?`)
+      .bind(...binds, pageSize, offset)
+      .all<BusinessDbRow>();
+
+    return {
+      items: listRes.results.map(mapBusinessRow),
+      pagination: { page, pageSize, total: memberTotal, totalPages } satisfies PaginationMeta,
+    };
+  }
+
+  // Only fetch the top (offset + pageSize) sorted member rows needed to merge with discovered rows.
+  const memberWindow = Math.min(25000, offset + pageSize);
+  const memberRows = await db
+    .prepare(`SELECT * FROM businesses ${whereSql} ${orderSql} LIMIT ?`)
+    .bind(...binds, memberWindow)
+    .all<BusinessDbRow>();
 
   const combined = [
     ...memberRows.results.map(mapBusinessRow),
@@ -354,9 +369,8 @@ export async function listBusinesses(
     }
   });
 
-  const total = Math.max(memberTotal + discRows.length, combined.length);
+  const total = memberTotal + discRows.length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const offset = (page - 1) * pageSize;
 
   return {
     items: combined.slice(offset, offset + pageSize),

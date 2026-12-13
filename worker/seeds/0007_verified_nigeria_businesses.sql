@@ -6,8 +6,6 @@
 -- brand identity alignment, and deduplication.
 -- =============================================================================
 
-PRAGMA foreign_keys = ON;
-
 INSERT OR IGNORE INTO user (id, name, email, email_verified, role, banned, created_at, updated_at)
 VALUES ('naijapages_verified_directory', 'NaijaPages Directory', 'directory@naijapages.com.ng', 1, 'admin', 0, 1797167213870, 1797167213870);
 

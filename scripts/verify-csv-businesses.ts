@@ -50,7 +50,7 @@ import {
 
 const ROOT = process.cwd();
 const DEFAULT_CSV_REL = 'public/assets/aistudio/Nigeria_Business_List_Part_1_a1fffedb.csv';
-const DEFAULT_MIGRATION_REL = 'worker/migrations/0007_verified_nigeria_businesses.sql';
+const DEFAULT_MIGRATION_REL = 'worker/seeds/0007_verified_nigeria_businesses.sql';
 const DEFAULT_REPORT_REL = 'docs/csv-verification-report.json';
 const CACHE_PATH = path.join(ROOT, '.tmp-verify-cache.json');
 

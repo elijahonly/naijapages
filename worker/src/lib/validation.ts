@@ -175,11 +175,26 @@ function fail(message: string): never {
 
 // eslint-disable-next-line no-control-regex
 const INVISIBLE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+// eslint-disable-next-line no-control-regex
+const NEEDS_CLEAN_TEXT = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]|\s{2,}/;
+// eslint-disable-next-line no-control-regex
+const NEEDS_CLEAN_MULTILINE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]|\r|[ \t]+\n|\n{3,}/;
 const DANGEROUS_SCHEMES = /^(javascript|data|vbscript|file|blob|about|ftp):/i;
 const EMAIL_RE = /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/;
+// Fast-path matcher for already-canonical lowercase https/http URLs without control chars, whitespace, or userinfo.
+// eslint-disable-next-line no-control-regex
+const CANONICAL_URL_RE = /^(https?):\/\/([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)(?::\d{1,5})?(\/[^\s\\#\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]*)?$/;
 
 export function cleanText(value: unknown, max: number): string {
-  if (typeof value !== 'string') return '';
+  if (typeof value !== 'string' || value.length === 0) return '';
+  if (
+    value.length <= max &&
+    value.charCodeAt(0) > 32 &&
+    value.charCodeAt(value.length - 1) > 32 &&
+    !NEEDS_CLEAN_TEXT.test(value)
+  ) {
+    return value;
+  }
   return value
     .replace(INVISIBLE, '')
     .replace(/[\t\r\n]+/g, ' ')
@@ -189,7 +204,15 @@ export function cleanText(value: unknown, max: number): string {
 }
 
 export function cleanMultiline(value: unknown, max: number): string {
-  if (typeof value !== 'string') return '';
+  if (typeof value !== 'string' || value.length === 0) return '';
+  if (
+    value.length <= max &&
+    value.charCodeAt(0) > 32 &&
+    value.charCodeAt(value.length - 1) > 32 &&
+    !NEEDS_CLEAN_MULTILINE.test(value)
+  ) {
+    return value;
+  }
   return value
     .replace(INVISIBLE, '')
     .replace(/\r\n?/g, '\n')
@@ -199,13 +222,35 @@ export function cleanMultiline(value: unknown, max: number): string {
     .slice(0, max);
 }
 
-export function safeHttpUrl(
+function parseSafeHttpUrl(
   value: unknown,
   opts: { httpsOnly?: boolean; max?: number } = {},
-): string | undefined {
-  if (typeof value !== 'string') return undefined;
+): { url: string; host: string; pathname: string } | undefined {
+  if (typeof value !== 'string' || value.length === 0) return undefined;
+  const max = opts.max ?? 500;
+
+  // Zero-allocation fast path for canonical URLs already stored cleanly in D1.
+  if (value.length <= max) {
+    const fast = CANONICAL_URL_RE.exec(value);
+    if (fast) {
+      const scheme = fast[1];
+      if (scheme === 'https' || (!opts.httpsOnly && scheme === 'http')) {
+        const host = fast[2];
+        const pathAndQuery = fast[3];
+        if (!pathAndQuery) {
+          return { url: `${value}/`, host, pathname: '/' };
+        }
+        const qIdx = pathAndQuery.indexOf('?');
+        const pathname = qIdx === -1 ? pathAndQuery : pathAndQuery.slice(0, qIdx);
+        if (!pathname.includes('/..') && !pathname.includes('/./')) {
+          return { url: value, host, pathname };
+        }
+      }
+    }
+  }
+
   const raw = value.replace(INVISIBLE, '').trim();
-  if (!raw || raw.length > (opts.max ?? 500)) return undefined;
+  if (!raw || raw.length > max) return undefined;
   if (DANGEROUS_SCHEMES.test(raw)) return undefined;
 
   const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
@@ -215,10 +260,17 @@ export function safeHttpUrl(
     if (!okProtocol) return undefined;
     if (u.username || u.password) return undefined;
     if (!u.hostname.includes('.')) return undefined;
-    return u.toString();
+    return { url: u.toString(), host: u.hostname.toLowerCase(), pathname: u.pathname };
   } catch {
     return undefined;
   }
+}
+
+export function safeHttpUrl(
+  value: unknown,
+  opts: { httpsOnly?: boolean; max?: number } = {},
+): string | undefined {
+  return parseSafeHttpUrl(value, opts)?.url;
 }
 
 /**
@@ -246,10 +298,9 @@ export function safeMediaUrl(
 }
 
 export function safeGoogleMapsUrl(value: unknown): string | undefined {
-  const url = safeHttpUrl(value, { httpsOnly: true, max: 600 });
-  if (!url) return undefined;
-  const { hostname, pathname } = new URL(url);
-  const host = hostname.toLowerCase();
+  const parsed = parseSafeHttpUrl(value, { httpsOnly: true, max: 600 });
+  if (!parsed) return undefined;
+  const { url, host, pathname } = parsed;
 
   if (host === 'maps.app.goo.gl' || host === 'g.page') return url;
   if (host === 'goo.gl' && pathname.startsWith('/maps')) return url;
@@ -271,9 +322,9 @@ export function safeSocialUrl(
   platform: keyof typeof SOCIAL_HOSTS,
   value: unknown,
 ): string | undefined {
-  const url = safeHttpUrl(value, { httpsOnly: true, max: 200 });
-  if (!url) return undefined;
-  return SOCIAL_HOSTS[platform].test(new URL(url).hostname.toLowerCase()) ? url : undefined;
+  const parsed = parseSafeHttpUrl(value, { httpsOnly: true, max: 200 });
+  if (!parsed) return undefined;
+  return SOCIAL_HOSTS[platform].test(parsed.host) ? parsed.url : undefined;
 }
 
 export function cleanPhone(value: unknown): string | undefined {
@@ -702,7 +753,7 @@ export function validateSettingsInput(input: Record<string, unknown>) {
 }
 
 export function parseJsonArray(raw: string | null | undefined): string[] {
-  if (!raw) return [];
+  if (!raw || raw === '[]') return [];
   try {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed)
@@ -714,7 +765,7 @@ export function parseJsonArray(raw: string | null | undefined): string[] {
 }
 
 export function parseJsonRecord(raw: string | null | undefined): Record<string, string> {
-  if (!raw) return {};
+  if (!raw || raw === '{}') return {};
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};

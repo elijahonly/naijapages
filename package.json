@@ -16,9 +16,9 @@
     "cf:test:osm:live": "tsx --test worker/src/osmLiveIntegration.test.ts",
     "cf:dev": "wrangler dev --env development --port 8787",
     "cf:dev:remote": "wrangler dev --env development --remote --port 8787",
-    "cf:db:migrate:local": "wrangler d1 migrations apply DB --env development --local",
-    "cf:db:migrate:dev": "wrangler d1 migrations apply DB --env development --remote",
-    "cf:db:migrate:prod": "wrangler d1 migrations apply DB --env production --remote",
+    "cf:db:migrate:local": "node scripts/sync-d1.mjs --local --env development",
+    "cf:db:migrate:dev": "node scripts/sync-d1.mjs --remote --env development",
+    "cf:db:migrate:prod": "node scripts/sync-d1.mjs --remote --env production",
     "cf:db:cleanup:local": "tsx scripts/cleanup-synthetic-d1.ts --execute",
     "cf:db:cleanup:prod:dry-run": "tsx scripts/cleanup-synthetic-d1.ts --remote --env production",
     "cf:db:cleanup:prod": "tsx scripts/cleanup-synthetic-d1.ts --remote --env production --execute --confirm-remote",
@@ -27,9 +27,10 @@
     "cf:migrate:storage": "tsx scripts/migration/migrate-storage.ts",
     "cf:migrate:verify:local": "tsx scripts/migration/verify-d1.ts",
     "cf:validate": "npm run build && wrangler deploy --env production --dry-run",
-    "cf:deploy:dev": "npm run build && wrangler deploy --env development",
-    "cf:deploy:prod": "npm run build && wrangler deploy --env production",
-    "deploy": "npm run build && wrangler deploy --env production"
+    "cf:deploy:dev": "npm run build && npm run cf:db:migrate:dev && wrangler deploy --env development",
+    "cf:deploy:ci": "npm run cf:db:migrate:prod && wrangler deploy --env production",
+    "cf:deploy:prod": "npm run build && npm run cf:deploy:ci",
+    "deploy": "npm run cf:deploy:prod"
   },
   "dependencies": {
     "@cloudflare/workers-types": "^5.20261118.1",

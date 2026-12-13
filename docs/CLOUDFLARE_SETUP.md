@@ -208,11 +208,14 @@ Before deploying to remote `production` (or `development` staging), perform thes
    - **CLI**:
      ```bash
      npm run cf:validate     # Build + dry-run check
-     npm run cf:deploy:prod  # Runs: npm run build && wrangler deploy --env production
+     npm run cf:deploy:prod  # Runs: npm run build && npm run cf:db:migrate:prod && wrangler deploy --env production
      # (or `npm run deploy`, which runs the same production deploy command)
      ```
-   - **Cloudflare Dashboard → Workers & Pages → Builds & Deployments**:
+   - **Cloudflare Dashboard → Workers & Pages → `naijapages` → Settings → Builds & Deployments**:
      - **Build command**: `npm run build`
-     - **Deploy command**: `npx wrangler deploy --env production`
+     - **Deploy command**: `npm run cf:deploy:ci`
+       - This runs `node scripts/sync-d1.mjs --remote --env production` (applying pending `worker/migrations/*.sql` schema files and importing any unapplied `worker/seeds/*.sql` datasets via Cloudflare's D1 Import API, tracked idempotently in `_seed_history`) followed by `wrangler deploy --env production`.
+     - Ensure your Cloudflare Workers Builds API token has **D1: Edit** permission (default Cloudflare Workers Git integration tokens include this; if using a custom token, add `Account > D1 > Edit`).
      - *(Or set build environment variable `CLOUDFLARE_ENV=production`.)*
+
 
