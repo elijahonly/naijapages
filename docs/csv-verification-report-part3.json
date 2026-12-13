@@ -1,0 +1,754 @@
+{
+  "generatedAt": "2026-12-13T13:30:18.577Z",
+  "durationSeconds": 117.2,
+  "sourceCsv": "public/assets/aistudio/Nigeria_Business_List_Part_3_bf240ddb.csv",
+  "totalRowsInspected": 13602,
+  "verifiedAndAdded": 6286,
+  "totalRejected": 7316,
+  "accountingCheckPassed": true,
+  "verificationBreakdown": {
+    "verifiedViaLiveHttpHtml": 0,
+    "verifiedViaLiveDomainDns": 6029,
+    "verifiedViaSocialOrStorefront": 276
+  },
+  "enrichmentStats": {
+    "locationMismatchesFixed": 32,
+    "locationsInferredFromSite": 53,
+    "nationwideLocationCount": 1369,
+    "phonesExtractedFromSite": 13,
+    "emailsExtractedFromSite": 0
+  },
+  "rejectionBreakdown": {
+    "domain_dns_failed": 3344,
+    "no_website_unverifiable": 2974,
+    "dns_parked_or_expired_ns": 494,
+    "dns_parked_or_for_sale_ip": 250,
+    "non_business_entity": 78,
+    "excluded_industry": 72,
+    "malformed_website_url": 32,
+    "retired_business_site_url": 32,
+    "duplicate_existing_in_directory": 16,
+    "incomplete_social_url": 8,
+    "foreign_locality": 7,
+    "duplicate_business_or_domain": 3,
+    "invalid_non_alpha_name": 2,
+    "inappropriate_or_scam_content": 2,
+    "missing_name": 2
+  },
+  "byCategory": {
+    "Services": 3291,
+    "Tech": 760,
+    "Finance": 551,
+    "Education": 391,
+    "Artisans": 390,
+    "Health": 254,
+    "Auto": 213,
+    "Retail": 175,
+    "Food": 128,
+    "Hotels": 121,
+    "Beauty": 12
+  },
+  "byState": {
+    "Lagos": 3417,
+    "Nigeria": 1366,
+    "FCT": 583,
+    "Rivers": 279,
+    "Oyo": 135,
+    "Ogun": 93,
+    "Enugu": 44,
+    "Kaduna": 42,
+    "Delta": 36,
+    "Akwa Ibom": 30,
+    "Edo": 27,
+    "Kano": 24,
+    "Anambra": 24,
+    "Imo": 23,
+    "Osun": 22,
+    "Ondo": 21,
+    "Cross River": 17,
+    "Kwara": 17,
+    "Plateau": 17,
+    "Ekiti": 11,
+    "Abia": 11,
+    "Bayelsa": 9,
+    "Kogi": 5,
+    "Borno": 5,
+    "Sokoto": 5,
+    "Benue": 4,
+    "Bauchi": 4,
+    "Nasarawa": 4,
+    "Jigawa": 3,
+    "Zamfara": 2,
+    "Adamawa": 2,
+    "Niger": 1,
+    "Gombe": 1,
+    "Taraba": 1,
+    "Katsina": 1
+  },
+  "sampleVerified": [
+    {
+      "id": "ngb_samuelson-management-ltd",
+      "name": "• Samuelson •",
+      "category": "Services",
+      "state": "Lagos",
+      "lga": "Eti-Osa",
+      "website": "https://samuelson.com.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_aksgovt",
+      "name": "Akwa Ibom State Government",
+      "category": "Services",
+      "state": "Akwa Ibom",
+      "lga": "Uyo",
+      "website": "https://akwaibomstate.gov.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_amlsn",
+      "name": "Association of Medical Laboratory Scientists of Nigeria (amlsn)",
+      "category": "Health",
+      "state": "FCT",
+      "lga": "Abuja Municipal",
+      "website": "https://amlsn.org.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_auchi-polytechnic",
+      "name": "Auchi Polytechnic",
+      "category": "Education",
+      "state": "Edo",
+      "lga": "Oredo",
+      "website": "https://auchipoly.edu.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_basic-rights-counsel-initiative",
+      "name": "Basic Rights Counsel Initiative",
+      "category": "Services",
+      "state": "Cross River",
+      "lga": "Calabar Municipal",
+      "website": "https://brci.org.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_beehiveschoolng",
+      "name": "Beehive School",
+      "category": "Education",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://beehiveschool.com.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_benson-idahosa-university",
+      "name": "Benson Idahosa University",
+      "category": "Education",
+      "state": "Edo",
+      "lga": "Oredo",
+      "website": "https://biu.edu.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_benue-state-university-nigeria",
+      "name": "Benue State University",
+      "category": "Education",
+      "state": "Benue",
+      "lga": "Makurdi",
+      "website": "https://bsum.edu.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_bullion-group-nigeria",
+      "name": "Bullion Group Nigeria",
+      "category": "Services",
+      "state": "FCT",
+      "lga": "Abuja Municipal",
+      "website": "https://bulliongroup.com.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_celebrationsng",
+      "name": "Celebrations",
+      "category": "Retail",
+      "state": "FCT",
+      "lga": "Abuja Municipal",
+      "website": "https://celebrations.com.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_coollink",
+      "name": "Coollink.ng",
+      "category": "Tech",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://coollink.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_damien-foundation-belgium-nigeria",
+      "name": "Damien Foundation Belgium Nigeria",
+      "category": "Health",
+      "state": "Oyo",
+      "lga": "Ibadan North",
+      "website": "https://dfbnigeria.org.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_dcsl-corporate-services-ltd",
+      "name": "Dcsl Corporate Services Ltd",
+      "category": "Services",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://dcsl.com.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_dele-oye-associates",
+      "name": "Dele Oye & Associates",
+      "category": "Services",
+      "state": "Lagos",
+      "lga": "Eti-Osa",
+      "website": "https://deleoye.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_elins",
+      "name": "Elins Nigeria",
+      "category": "Artisans",
+      "state": "Lagos",
+      "lga": "Lagos Mainland",
+      "website": "https://elins.com.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_enugu-state-government",
+      "name": "Enugu State Government",
+      "category": "Services",
+      "state": "Enugu",
+      "lga": "Enugu North",
+      "website": "https://enugustate.gov.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_essenzang",
+      "name": "Essenza",
+      "category": "Retail",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://essenza.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_fae-limited",
+      "name": "Fae Limited",
+      "category": "Services",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://fae.com.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_finminnigeria",
+      "name": "Federal Ministry of Finance, Budget & National Planning Nigeria",
+      "category": "Finance",
+      "state": "FCT",
+      "lga": "Abuja Municipal",
+      "website": "https://finance.gov.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_federal-university-of-technology-minna",
+      "name": "Federal University of Technology Minna",
+      "category": "Education",
+      "state": "Niger",
+      "lga": "Chanchaga",
+      "website": "https://futminna.edu.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_femi-atoyebi-co",
+      "name": "Femi Atoyebi & Co - Leading Shipping/maritime Firm in Nigeria",
+      "category": "Services",
+      "state": "Lagos",
+      "lga": "Eti-Osa",
+      "website": "https://femiatoyebi.com.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_fin-insurance-company-limited",
+      "name": "Fin Insurance Company Limited",
+      "category": "Finance",
+      "state": "FCT",
+      "lga": "Abuja Municipal",
+      "website": "https://finsurance.com.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_germaine-auto-centre",
+      "name": "Germaine Auto Centre",
+      "category": "Auto",
+      "state": "Lagos",
+      "lga": "Eti-Osa",
+      "website": "https://germaine.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_hcihealthcarehmo",
+      "name": "Healthcare International (HMO 004)",
+      "category": "Health",
+      "state": "Lagos",
+      "lga": "Lagos Mainland",
+      "website": "https://hcihealthcare.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_house-on-the-rock",
+      "name": "House on the Rock",
+      "category": "Services",
+      "state": "Lagos",
+      "lga": "Eti-Osa",
+      "website": "https://houseontherock.org.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_iec-nigeria-ltd",
+      "name": "Iec Nigeria Foodservice,laundry,cold Rooms Consultants & Suppliers, Electrolux Nigeria",
+      "category": "Hotels",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://iec.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_information-technology-industry-asociation-of-nigeria-itan",
+      "name": "Information Technology (industry) Asociation of Nigeria (itan)",
+      "category": "Tech",
+      "state": "FCT",
+      "lga": "Abuja Municipal",
+      "website": "https://itan.org.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_ibnlimited",
+      "name": "Insurance Brokers of Nigeria Limited",
+      "category": "Finance",
+      "state": "Lagos",
+      "lga": "Eti-Osa",
+      "website": "https://ibn.com.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_jci-nigeria",
+      "name": "Jci Nigeria",
+      "category": "Services",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://jci.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_kaduna-business-school",
+      "name": "Kaduna Business School",
+      "category": "Education",
+      "state": "Kaduna",
+      "lga": "Kaduna North",
+      "website": "https://kbs.edu.ng",
+      "phone": null,
+      "email": null
+    }
+  ],
+  "sampleRejectedByReason": {
+    "no_website_unverifiable": [
+      {
+        "rowNumber": 5,
+        "name": "akungba law clinic",
+        "website": "",
+        "region": ""
+      },
+      {
+        "rowNumber": 10,
+        "name": "pure allergy friendly rooms",
+        "website": "",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 16,
+        "name": "fcm nigeria",
+        "website": "",
+        "region": ""
+      },
+      {
+        "rowNumber": 20,
+        "name": "afrihub ict institute",
+        "website": "",
+        "region": ""
+      },
+      {
+        "rowNumber": 25,
+        "name": "digital bridge institute lagos campus",
+        "website": "",
+        "region": ""
+      }
+    ],
+    "malformed_website_url": [
+      {
+        "rowNumber": 39,
+        "name": "phillips pharmaceuticals nigeria ltd.",
+        "website": "sayan_mukherjee@phillipsnigeria.com",
+        "region": ""
+      },
+      {
+        "rowNumber": 215,
+        "name": "willow hall schools",
+        "website": "willowhallschool.www.willowhallschool.business.site",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 298,
+        "name": "ifelaw debate committee",
+        "website": "medium.com/@ifelawdebatecommittee",
+        "region": "osun"
+      },
+      {
+        "rowNumber": 662,
+        "name": "brevic consulting & investment limited",
+        "website": "brevicconsulting.www.brevicconsulting.site123.me",
+        "region": ""
+      },
+      {
+        "rowNumber": 1008,
+        "name": "alpha point limited",
+        "website": "alphapointnig@yahoo.com",
+        "region": "gombe state"
+      }
+    ],
+    "excluded_industry": [
+      {
+        "rowNumber": 190,
+        "name": "african institute for missions and ministries",
+        "website": "africaninstitutemm.org",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 867,
+        "name": "global impact international",
+        "website": "",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 1012,
+        "name": "eden nigeria",
+        "website": "edennigeria.com",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 1172,
+        "name": "médium et voyance",
+        "website": "",
+        "region": "niger"
+      },
+      {
+        "rowNumber": 1296,
+        "name": "the conquerors' assembly",
+        "website": "conquerorsng.org",
+        "region": "lagos"
+      }
+    ],
+    "foreign_locality": [
+      {
+        "rowNumber": 278,
+        "name": "multimix academy",
+        "website": "multimix-academy.com",
+        "region": "niger"
+      },
+      {
+        "rowNumber": 5863,
+        "name": "busicon nigeria limited",
+        "website": "",
+        "region": "delta"
+      },
+      {
+        "rowNumber": 9310,
+        "name": "coma industries limited",
+        "website": "",
+        "region": "delta"
+      },
+      {
+        "rowNumber": 9590,
+        "name": "folm limited",
+        "website": "",
+        "region": "delta"
+      },
+      {
+        "rowNumber": 10980,
+        "name": "opod",
+        "website": "opod.africa",
+        "region": "delta"
+      }
+    ],
+    "non_business_entity": [
+      {
+        "rowNumber": 564,
+        "name": "enactus ahmadu bello university",
+        "website": "",
+        "region": "kaduna"
+      },
+      {
+        "rowNumber": 987,
+        "name": "nigeria association of muslim law students, olabisi onabanjo university chapter(namlasoou)",
+        "website": "",
+        "region": "ogun state"
+      },
+      {
+        "rowNumber": 1220,
+        "name": "enactus nigeria",
+        "website": "enactus.org.ng",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 1275,
+        "name": "babcock university students' association",
+        "website": "busaconnect.com",
+        "region": "ogun state"
+      },
+      {
+        "rowNumber": 1374,
+        "name": "animal sciences students' association of nigeria, national body",
+        "website": "instagram.com/assannational",
+        "region": "osun"
+      }
+    ],
+    "retired_business_site_url": [
+      {
+        "rowNumber": 717,
+        "name": "graylaw partners",
+        "website": "graylawpartners.business.site",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 1481,
+        "name": "schools development and support (sds) international",
+        "website": "sds-international-limited.business.site",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 1502,
+        "name": "charlesenkay furniture and interior designs",
+        "website": "charlesenkay-furniture-and-interior-designs.business.site",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 1644,
+        "name": "verity law firm",
+        "website": "su-anyaogu-and-co.business.site",
+        "region": "abia"
+      },
+      {
+        "rowNumber": 1877,
+        "name": "assoil and gas limited",
+        "website": "assoilandgasltd.business.site",
+        "region": "lagos"
+      }
+    ],
+    "invalid_non_alpha_name": [
+      {
+        "rowNumber": 3895,
+        "name": "费尼斯金属工业有限公司",
+        "website": "industrial-allianceholdings.com",
+        "region": ""
+      },
+      {
+        "rowNumber": 9993,
+        "name": "𝐋𝐄𝐆𝐄𝐍𝐃 𝐏𝐑𝐀𝐂𝐓𝐈𝐓𝐈𝐎𝐍𝐄𝐑𝐒",
+        "website": "legendpractitioners.com",
+        "region": "lagos"
+      }
+    ],
+    "incomplete_social_url": [
+      {
+        "rowNumber": 4245,
+        "name": "energy brief with peter",
+        "website": "energybriefwithpeter.substack.com",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 6994,
+        "name": "mcpetros kreative company",
+        "website": "mcpetrosezine.substack.com",
+        "region": "fct"
+      },
+      {
+        "rowNumber": 7805,
+        "name": "the savvy support",
+        "website": "ewomazinoijoni.my.canva.site",
+        "region": ""
+      },
+      {
+        "rowNumber": 7806,
+        "name": "vida eterna",
+        "website": "bumpa.shop",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 9462,
+        "name": "karier express",
+        "website": "karier-express.webflow.io",
+        "region": "lagos"
+      }
+    ],
+    "inappropriate_or_scam_content": [
+      {
+        "rowNumber": 6292,
+        "name": "federal palace hotel & casino",
+        "website": "",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 8258,
+        "name": "providence fixed matches",
+        "website": "",
+        "region": "lagos"
+      }
+    ],
+    "missing_name": [
+      {
+        "rowNumber": 9241,
+        "name": "",
+        "website": "c80.io",
+        "region": "fct"
+      },
+      {
+        "rowNumber": 12485,
+        "name": "",
+        "website": "",
+        "region": "fct"
+      }
+    ],
+    "domain_dns_failed": [
+      {
+        "rowNumber": 1,
+        "name": "skyegroove international limited",
+        "website": "skyegroove.org",
+        "region": "fct"
+      },
+      {
+        "rowNumber": 4,
+        "name": "ultramodern engineering limited",
+        "website": "ultramodernworks.com",
+        "region": ""
+      },
+      {
+        "rowNumber": 8,
+        "name": "royal packaging & industries limited",
+        "website": "royalgroup.com.ng",
+        "region": "ogun"
+      },
+      {
+        "rowNumber": 24,
+        "name": "juniper labs",
+        "website": "juniperlabs.com.ng",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 26,
+        "name": "right price advanced sales and marketing",
+        "website": "rightprice.com.ng",
+        "region": "lagos"
+      }
+    ],
+    "dns_parked_or_expired_ns": [
+      {
+        "rowNumber": 6,
+        "name": "cb notion",
+        "website": "cbnotion.com",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 18,
+        "name": "nexia nigeria (dba nexia agbo abel & co, nbs consulting, anchor nominees)",
+        "website": "nexianigeria.com",
+        "region": "fct"
+      },
+      {
+        "rowNumber": 37,
+        "name": "venture vanguard business advisory",
+        "website": "venturevanguard.com",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 42,
+        "name": "neticash nig ltd",
+        "website": "neticash.com",
+        "region": ""
+      },
+      {
+        "rowNumber": 59,
+        "name": "lange and grant",
+        "website": "langeandgrant.net",
+        "region": "lagos"
+      }
+    ],
+    "dns_parked_or_for_sale_ip": [
+      {
+        "rowNumber": 23,
+        "name": "scott & wallace limited",
+        "website": "scottandwallace.com",
+        "region": "fct"
+      },
+      {
+        "rowNumber": 34,
+        "name": "transcorp plc",
+        "website": "transcorpnigeria.com",
+        "region": "fct"
+      },
+      {
+        "rowNumber": 44,
+        "name": "mecer consulting limited",
+        "website": "mecerconsulting.com",
+        "region": "fct"
+      },
+      {
+        "rowNumber": 80,
+        "name": "clarity education",
+        "website": "clarityeducation.net",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 108,
+        "name": "multiskills nig ltd",
+        "website": "multiskills-ng.com",
+        "region": "rivers"
+      }
+    ]
+  }
+}

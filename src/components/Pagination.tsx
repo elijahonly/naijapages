@@ -59,8 +59,8 @@ export const Pagination: React.FC<PaginationProps> = ({ currentPage, totalItems,
         </label>
       </div>
 
-      <div className="flex items-center gap-1.5">
-        <button type="button" onClick={() => go(1)} disabled={currentPage === 1} className={step} aria-label="First page">
+      <div className="flex flex-wrap items-center justify-center gap-1.5">
+        <button type="button" onClick={() => go(1)} disabled={currentPage === 1} className={cn(step, 'hidden sm:grid')} aria-label="First page">
           <ChevronsLeft className="h-4 w-4" />
         </button>
         <button type="button" onClick={() => go(currentPage - 1)} disabled={currentPage === 1} className={step} aria-label="Previous page">
@@ -90,7 +90,7 @@ export const Pagination: React.FC<PaginationProps> = ({ currentPage, totalItems,
         <button type="button" onClick={() => go(currentPage + 1)} disabled={currentPage === totalPages} className={step} aria-label="Next page">
           <ChevronRight className="h-4 w-4" />
         </button>
-        <button type="button" onClick={() => go(totalPages)} disabled={currentPage === totalPages} className={step} aria-label="Last page">
+        <button type="button" onClick={() => go(totalPages)} disabled={currentPage === totalPages} className={cn(step, 'hidden sm:grid')} aria-label="Last page">
           <ChevronsRight className="h-4 w-4" />
         </button>
       </div>

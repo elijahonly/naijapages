@@ -273,7 +273,7 @@ export function mapBusinessRow(r: BusinessDbRow) {
     rating: Number(r.rating) || 0,
     reviewsCount: Number(r.reviews_count) || 0,
     isVerified: r.is_verified === 1,
-    isUserAdded: true,
+    isUserAdded: !r.origin_type || r.origin_type === 'member_submitted',
     claimed: r.claimed === 1,
     ownerId: r.owner_id,
     ownerName: cleanText(r.owner_name, LIMITS.displayName) || undefined,

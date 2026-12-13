@@ -1,0 +1,757 @@
+{
+  "generatedAt": "2026-12-13T13:06:53.870Z",
+  "durationSeconds": 43.6,
+  "sourceCsv": "public/assets/aistudio/Nigeria_Business_List_Part_1_a1fffedb.csv",
+  "totalRowsInspected": 13603,
+  "verifiedAndAdded": 4860,
+  "totalRejected": 8743,
+  "accountingCheckPassed": true,
+  "verificationBreakdown": {
+    "verifiedViaLiveHttpHtml": 520,
+    "verifiedViaLiveDomainDns": 3515,
+    "verifiedViaSocialOrStorefront": 839
+  },
+  "enrichmentStats": {
+    "locationMismatchesFixed": 24,
+    "locationsInferredFromSite": 42,
+    "nationwideLocationCount": 749,
+    "phonesExtractedFromSite": 124,
+    "emailsExtractedFromSite": 83
+  },
+  "rejectionBreakdown": {
+    "domain_dns_failed": 4225,
+    "no_website_unverifiable": 3575,
+    "dns_parked_or_expired_ns": 423,
+    "dns_parked_or_for_sale_ip": 219,
+    "retired_business_site_url": 123,
+    "malformed_website_url": 45,
+    "non_business_entity": 42,
+    "incomplete_social_url": 38,
+    "excluded_industry": 28,
+    "duplicate_business_or_domain": 14,
+    "inappropriate_or_scam_content": 4,
+    "placeholder_name": 3,
+    "missing_name": 2,
+    "foreign_locality": 1,
+    "invalid_non_alpha_name": 1
+  },
+  "byCategory": {
+    "Services": 2828,
+    "Tech": 559,
+    "Finance": 497,
+    "Education": 310,
+    "Health": 182,
+    "Retail": 113,
+    "Food": 112,
+    "Artisans": 94,
+    "Hotels": 86,
+    "Auto": 64,
+    "Beauty": 15
+  },
+  "byState": {
+    "Lagos": 2654,
+    "Nigeria": 746,
+    "FCT": 453,
+    "Rivers": 187,
+    "Oyo": 179,
+    "Ogun": 80,
+    "Enugu": 73,
+    "Kwara": 50,
+    "Akwa Ibom": 48,
+    "Ondo": 39,
+    "Kaduna": 38,
+    "Anambra": 34,
+    "Osun": 32,
+    "Edo": 30,
+    "Kano": 29,
+    "Imo": 27,
+    "Delta": 24,
+    "Plateau": 21,
+    "Abia": 17,
+    "Cross River": 16,
+    "Ekiti": 14,
+    "Bayelsa": 12,
+    "Benue": 8,
+    "Borno": 7,
+    "Bauchi": 7,
+    "Niger": 6,
+    "Nasarawa": 5,
+    "Adamawa": 5,
+    "Taraba": 4,
+    "Yobe": 4,
+    "Ebonyi": 3,
+    "Kogi": 2,
+    "Katsina": 2,
+    "Gombe": 2,
+    "Kebbi": 1,
+    "Jigawa": 1
+  },
+  "sampleVerified": [
+    {
+      "id": "ngb_aletsolutions",
+      "name": "Alice & Lydia Engineering and Technical Solutions (alets)",
+      "category": "Artisans",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://alets.com.ng",
+      "phone": "+234 815 508 2908",
+      "email": "info@alets.com.ng"
+    },
+    {
+      "id": "ngb_ilubirin",
+      "name": "Ilubirin",
+      "category": "Services",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://www.ilubirin.ng",
+      "phone": "+234 812 400 0000",
+      "email": "sales@ilubirin.ng"
+    },
+    {
+      "id": "ngb_payvantage-limited",
+      "name": "Payvantage Limited",
+      "category": "Finance",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://www.payvantage.com.ng",
+      "phone": "+234 802 247 3198",
+      "email": "info@payvantage.com.ng"
+    },
+    {
+      "id": "ngb_koat-technology-limited",
+      "name": "Koat Technology Limited",
+      "category": "Tech",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "http://koattech.com.ng",
+      "phone": "+234 906 759 4007",
+      "email": "info@koattech.com.ng"
+    },
+    {
+      "id": "ngb_bayelsa-medical-university",
+      "name": "Bayelsa Medical University",
+      "category": "Health",
+      "state": "Bayelsa",
+      "lga": "Yenagoa",
+      "website": "https://bmu.edu.ng",
+      "phone": "+234 706 410 8069",
+      "email": null
+    },
+    {
+      "id": "ngb_bowman-microfinance-bank",
+      "name": "Bowman MFB",
+      "category": "Finance",
+      "state": "Lagos",
+      "lga": "Lagos Mainland",
+      "website": "https://www.bowmanmfb.com.ng",
+      "phone": "+234 810 687 4683",
+      "email": null
+    },
+    {
+      "id": "ngb_ckk-capital-limited",
+      "name": "Ckk Capital Limited",
+      "category": "Finance",
+      "state": "FCT",
+      "lga": "Abuja Municipal",
+      "website": "https://www.ckkcapital.com.ng",
+      "phone": "+234 802 441 8789",
+      "email": "info@ckkcapital.com.ng"
+    },
+    {
+      "id": "ngb_permutation-media-concepts-limited",
+      "name": "Permutation Media Concepts Limited",
+      "category": "Services",
+      "state": "Ogun",
+      "lga": "Abeokuta South",
+      "website": "https://www.pmcl.com.ng",
+      "phone": "+234 905 727 3513",
+      "email": "info@pmcl.com.ng"
+    },
+    {
+      "id": "ngb_triangle-audiovisual",
+      "name": "Triangle Audiovisual",
+      "category": "Tech",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://triangle.ng",
+      "phone": "+234 701 453 9565",
+      "email": "hello@triangleav.com.ng"
+    },
+    {
+      "id": "ngb_affordable-tyres-ng",
+      "name": "Affordable Tyres Limited",
+      "category": "Auto",
+      "state": "Lagos",
+      "lga": "Kosofe",
+      "website": "https://affordabletyres.ng",
+      "phone": "+234 908 793 4000",
+      "email": null
+    },
+    {
+      "id": "ngb_ardent-cooling-ltd",
+      "name": "Ardent Cooling Ltd",
+      "category": "Artisans",
+      "state": "FCT",
+      "lga": "Abuja Municipal",
+      "website": "https://ardentcooling.com",
+      "phone": "+234 816 360 0004",
+      "email": "team@ardentcooling.com"
+    },
+    {
+      "id": "ngb_crevatal",
+      "name": "Crevatal.",
+      "category": "Tech",
+      "state": "Lagos",
+      "lga": "Eti-Osa",
+      "website": "https://www.crevatal.com",
+      "phone": "+234 706 104 0362",
+      "email": "hello@crevatal.com"
+    },
+    {
+      "id": "ngb_intercityng",
+      "name": "Intercity NG",
+      "category": "Hotels",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://intercity.ng",
+      "phone": "+234 707 713 2647",
+      "email": null
+    },
+    {
+      "id": "ngb_intropu",
+      "name": "Intropu",
+      "category": "Services",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://intropu.com",
+      "phone": "+234 905 688 1447",
+      "email": "hello@intropu.com"
+    },
+    {
+      "id": "ngb_mudassir-and-brothers",
+      "name": "Mudassir and Brothers",
+      "category": "Retail",
+      "state": "Kano",
+      "lga": "Kano Municipal",
+      "website": "https://mudatex.com",
+      "phone": "+234 906 238 9648",
+      "email": "help@mudatex.com"
+    },
+    {
+      "id": "ngb_tasere-loan",
+      "name": "Tasere Loan",
+      "category": "Finance",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://www.tasereloan.com",
+      "phone": "+234 809 030 1731",
+      "email": "hello@tasereloan.com"
+    },
+    {
+      "id": "ngb_urban-pumpkin",
+      "name": "Urban Pumpkin",
+      "category": "Hotels",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://urbanpumpkin.com",
+      "phone": "+234 912 333 5599",
+      "email": "hello@urbanpumpkin.com"
+    },
+    {
+      "id": "ngb_accountable-services",
+      "name": "Accountable Services",
+      "category": "Finance",
+      "state": "Lagos",
+      "lga": "Surulere",
+      "website": "https://getaccountable.com",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_carmart-nigeria",
+      "name": "Carmart Nigeria",
+      "category": "Auto",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://carlots.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_clique-ng",
+      "name": "Clique_ng",
+      "category": "Education",
+      "state": "FCT",
+      "lga": "Abuja Municipal",
+      "website": "https://clique.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_fountain-payment-systems-solutions",
+      "name": "Fountainpay",
+      "category": "Finance",
+      "state": "FCT",
+      "lga": "Abuja Municipal",
+      "website": "https://fountainpay.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_jobhustles",
+      "name": "Jobhustles",
+      "category": "Services",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://jobhustles.com.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_mewar-international-university",
+      "name": "Mewar International University",
+      "category": "Education",
+      "state": "Nasarawa",
+      "lga": "Nasarawa",
+      "website": "http://miu.edu.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_nbu-ng",
+      "name": "Nigerian British University",
+      "category": "Education",
+      "state": "Rivers",
+      "lga": "Port Harcourt",
+      "website": "https://www.nbu.edu.ng",
+      "phone": "+234 706 075 0979",
+      "email": null
+    },
+    {
+      "id": "ngb_primecap-assets-limited",
+      "name": "Primecap Assets Limited",
+      "category": "Finance",
+      "state": "Lagos",
+      "lga": "Eti-Osa",
+      "website": "https://primecapassets.com.ng",
+      "phone": "+234 702 685 1157",
+      "email": null
+    },
+    {
+      "id": "ngb_quartered",
+      "name": "Quartered",
+      "category": "Hotels",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://quartered.co",
+      "phone": "+234 805 474 0906",
+      "email": "info@quartered.co"
+    },
+    {
+      "id": "ngb_wootlab-innovations-ltd",
+      "name": "Wootlab Innovations Limited",
+      "category": "Tech",
+      "state": "FCT",
+      "lga": "Abuja Municipal",
+      "website": "https://www.wootlab.ng",
+      "phone": null,
+      "email": null
+    },
+    {
+      "id": "ngb_aaj-express-logistics",
+      "name": "Aaj Express Logistics",
+      "category": "Auto",
+      "state": "Lagos",
+      "lga": "Kosofe",
+      "website": "https://aajexpress.org",
+      "phone": "+234 908 899 1086",
+      "email": "support@aajexpress.org"
+    },
+    {
+      "id": "ngb_abccapitallimited",
+      "name": "Abc Capital Limited",
+      "category": "Finance",
+      "state": "Ekiti",
+      "lga": "Ado-Ekiti",
+      "website": "https://www.abccapitallimited.com",
+      "phone": "+234 915 246 6740",
+      "email": null
+    },
+    {
+      "id": "ngb_alvin-raynes",
+      "name": "Alvin & Raynes",
+      "category": "Tech",
+      "state": "Lagos",
+      "lga": "Ikeja",
+      "website": "https://alvinandraynes.com",
+      "phone": "+234 803 889 2978",
+      "email": "hello@alvinandraynes.com"
+    }
+  ],
+  "sampleRejectedByReason": {
+    "no_website_unverifiable": [
+      {
+        "rowNumber": 1,
+        "name": "united ecosystem",
+        "website": "",
+        "region": ""
+      },
+      {
+        "rowNumber": 2,
+        "name": "joyaesthetics int’l services ltd.",
+        "website": "",
+        "region": ""
+      },
+      {
+        "rowNumber": 3,
+        "name": "nf aware nigeria",
+        "website": "",
+        "region": "akwa ibom state"
+      },
+      {
+        "rowNumber": 5,
+        "name": "it's right solutions aid medicals'",
+        "website": "",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 6,
+        "name": "start the future initiative",
+        "website": "",
+        "region": "gombe"
+      }
+    ],
+    "non_business_entity": [
+      {
+        "rowNumber": 29,
+        "name": "tedx tasued",
+        "website": "",
+        "region": "ogun"
+      },
+      {
+        "rowNumber": 48,
+        "name": "nsche futminna student chapter",
+        "website": "",
+        "region": ""
+      },
+      {
+        "rowNumber": 69,
+        "name": "nigerian economic students association (nesa), pan-atlantic university chapter",
+        "website": "",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 117,
+        "name": "tedxiyanaiyesi",
+        "website": "tedxiyanaiyesi.com",
+        "region": "ogun state"
+      },
+      {
+        "rowNumber": 434,
+        "name": "amazon kdp (affiliate marketer)",
+        "website": "",
+        "region": "cross river"
+      }
+    ],
+    "placeholder_name": [
+      {
+        "rowNumber": 53,
+        "name": "local college",
+        "website": "",
+        "region": ""
+      },
+      {
+        "rowNumber": 6801,
+        "name": "abc12345",
+        "website": "",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 7174,
+        "name": "nothing",
+        "website": "",
+        "region": "lagos"
+      }
+    ],
+    "retired_business_site_url": [
+      {
+        "rowNumber": 101,
+        "name": "glade professionals",
+        "website": "thepolymath.business.site",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 197,
+        "name": "ova deluxe property",
+        "website": "ovadeluxeproperty.business.site",
+        "region": ""
+      },
+      {
+        "rowNumber": 247,
+        "name": "archineers construction company",
+        "website": "archineersconstructioncompany.business.site",
+        "region": "imo"
+      },
+      {
+        "rowNumber": 323,
+        "name": "ucof environtech services limited",
+        "website": "ucof-environtech-services-limited.business.site",
+        "region": ""
+      },
+      {
+        "rowNumber": 802,
+        "name": "innovations cybercafe",
+        "website": "innovationscybercafe.business.site",
+        "region": ""
+      }
+    ],
+    "excluded_industry": [
+      {
+        "rowNumber": 113,
+        "name": "perfecting the saints",
+        "website": "",
+        "region": "akwa ibom"
+      },
+      {
+        "rowNumber": 840,
+        "name": "gospel nation ministries",
+        "website": "",
+        "region": ""
+      },
+      {
+        "rowNumber": 3734,
+        "name": "fervent christian network",
+        "website": "",
+        "region": "ondo"
+      },
+      {
+        "rowNumber": 3923,
+        "name": "the narrow way's christ for all nations",
+        "website": "tnwcfan.org",
+        "region": "delta"
+      },
+      {
+        "rowNumber": 4360,
+        "name": "encounter jesus ministries international",
+        "website": "encounterjesus.cc",
+        "region": ""
+      }
+    ],
+    "malformed_website_url": [
+      {
+        "rowNumber": 120,
+        "name": "the degree diary",
+        "website": "medium.com/@thedegreediary",
+        "region": ""
+      },
+      {
+        "rowNumber": 139,
+        "name": "reer academy ltd",
+        "website": "youtube.com/@reeracademy",
+        "region": "fct"
+      },
+      {
+        "rowNumber": 375,
+        "name": "ventekk inc.",
+        "website": "ventekk.www.ventekk.business.site",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 428,
+        "name": "vastepoint int.",
+        "website": "vastepoint.www.vastepoint.business.site",
+        "region": "kano"
+      },
+      {
+        "rowNumber": 673,
+        "name": "neurod",
+        "website": "neurod.www.neurod.webflow.io",
+        "region": "enugu"
+      }
+    ],
+    "incomplete_social_url": [
+      {
+        "rowNumber": 121,
+        "name": "the afroconomist",
+        "website": "afroconomist.substack.com",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 243,
+        "name": "becoming magazine",
+        "website": "becomingmag.substack.com",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 338,
+        "name": "an entrepreneur's voyage",
+        "website": "entrepreneurvoyage.substack.com",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 350,
+        "name": "inclusivelyremote",
+        "website": "inclusivelyremote.substack.com",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 830,
+        "name": "onkar consult",
+        "website": "safeguarding.my.canva.site",
+        "region": "lagos"
+      }
+    ],
+    "inappropriate_or_scam_content": [
+      {
+        "rowNumber": 486,
+        "name": "the scam project",
+        "website": "thescamproject.carrd.co",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 565,
+        "name": "affordable sex toy sales",
+        "website": "",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 2131,
+        "name": "hookups ng",
+        "website": "",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 6092,
+        "name": "the madhouse adult entertainment podcast",
+        "website": "tmaepodcast.disha.page",
+        "region": "lagos"
+      }
+    ],
+    "foreign_locality": [
+      {
+        "rowNumber": 2424,
+        "name": "clymb cybersecurity services ltd.",
+        "website": "ccsafrica.com",
+        "region": "niger"
+      }
+    ],
+    "missing_name": [
+      {
+        "rowNumber": 3903,
+        "name": "",
+        "website": "10by10styles.com",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 4059,
+        "name": "",
+        "website": "tepcconigltd.com",
+        "region": "ogun"
+      }
+    ],
+    "invalid_non_alpha_name": [
+      {
+        "rowNumber": 9596,
+        "name": "ᴛʜᴇꜱᴏᴜɴᴅᴄᴏɪɴ",
+        "website": "thesoundcoin.com",
+        "region": ""
+      }
+    ],
+    "domain_dns_failed": [
+      {
+        "rowNumber": 11,
+        "name": "the emergence platform",
+        "website": "theemergenceplatform.org",
+        "region": "plateau"
+      },
+      {
+        "rowNumber": 16,
+        "name": "value nexus",
+        "website": "valuenexus.ng",
+        "region": ""
+      },
+      {
+        "rowNumber": 17,
+        "name": "qoinpal",
+        "website": "qoinpal.com",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 21,
+        "name": "belegal africa",
+        "website": "belegalafrica.com",
+        "region": ""
+      },
+      {
+        "rowNumber": 26,
+        "name": "cardizaa",
+        "website": "cardizaa.africa",
+        "region": "lagos"
+      }
+    ],
+    "dns_parked_or_expired_ns": [
+      {
+        "rowNumber": 12,
+        "name": "the blue mango agency",
+        "website": "bluemango.agency",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 14,
+        "name": "truckdispatch",
+        "website": "gettruckdispatch.com",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 52,
+        "name": "craddle",
+        "website": "craddle.com",
+        "region": "fct"
+      },
+      {
+        "rowNumber": 146,
+        "name": "payfrica limited",
+        "website": "payfrica.com",
+        "region": ""
+      },
+      {
+        "rowNumber": 169,
+        "name": "material finance",
+        "website": "materialfi.com",
+        "region": "lagos"
+      }
+    ],
+    "dns_parked_or_for_sale_ip": [
+      {
+        "rowNumber": 97,
+        "name": "design chics",
+        "website": "fordesignchics.com",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 135,
+        "name": "devxp",
+        "website": "devxp.dev",
+        "region": "plateau"
+      },
+      {
+        "rowNumber": 177,
+        "name": "pawaship safety limited",
+        "website": "pawashipsafety.com",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 240,
+        "name": "cop a job",
+        "website": "copajob.com",
+        "region": "lagos"
+      },
+      {
+        "rowNumber": 443,
+        "name": "payhaq",
+        "website": "payhaq.com",
+        "region": "lagos"
+      }
+    ]
+  }
+}

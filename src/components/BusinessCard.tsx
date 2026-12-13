@@ -2,7 +2,7 @@ import { Bookmark, Globe, MapPin, MessageCircle, Navigation, Phone, QrCode, Shar
 import React from 'react';
 import { formatTelUrl, formatWhatsAppUrl } from '../data/nigeriaData';
 import { cn } from '../lib/cn';
-import { formatStateLabel, ratingSummary } from '../lib/format';
+import { formatStateLabel, hasDistinctStreetAddress, ratingSummary } from '../lib/format';
 import { categoryByKey } from '../lib/search';
 import type { Business } from '../types';
 import { VerifiedBadge } from './ui/Badge';
@@ -110,7 +110,9 @@ export const BusinessCard: React.FC<BusinessCardProps> = ({ business, isSelected
             {business.cacNumber && business.isVerified && <span className="text-[11px] font-semibold tabular-nums text-ink-500 dark:text-ink-300">CAC {business.cacNumber}</span>}
           </div>
 
-          {business.address?.trim() && <p className="mt-2.5 line-clamp-1 text-sm text-ink-500 dark:text-ink-300">{business.address}</p>}
+          {hasDistinctStreetAddress(business.address, business.lga, business.state) && (
+            <p className="mt-2.5 line-clamp-1 text-sm text-ink-500 dark:text-ink-300">{business.address}</p>
+          )}
           {business.description && <p className="mt-1 line-clamp-2 text-sm leading-relaxed text-ink-600 dark:text-ink-300">{business.description}</p>}
 
           {business.sourceAttribution && (

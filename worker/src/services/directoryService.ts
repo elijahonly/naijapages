@@ -162,7 +162,7 @@ export async function getPublicBootstrap(db: D1Database) {
   const [bizRes, discRows, adRes, ovrRes, settingsRow, categories] = await Promise.all([
     db
       .prepare(
-        `SELECT * FROM businesses WHERE status = 'approved' ORDER BY created_at DESC LIMIT 500`,
+        `SELECT * FROM businesses WHERE status = 'approved' ORDER BY created_at DESC LIMIT 25000`,
       )
       .all<BusinessDbRow>(),
     fetchPublishedDiscoveredBusinesses(db, {}, 300),
@@ -319,7 +319,7 @@ export async function listBusinesses(
 
   const [memberRows, discRows] = await Promise.all([
     db
-      .prepare(`SELECT * FROM businesses ${whereSql} ${orderSql} LIMIT 500`)
+      .prepare(`SELECT * FROM businesses ${whereSql} ${orderSql} LIMIT 25000`)
       .bind(...binds)
       .all<BusinessDbRow>(),
     fetchPublishedDiscoveredBusinesses(db, params, 500),
