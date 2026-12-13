@@ -10,6 +10,7 @@ import type { ReportTarget } from '../components/ReportModal';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { useTheme } from '../hooks/useTheme';
 import { navigate, replaceQuery, useQueryParams } from '../lib/router';
+import { applyHead, buildHead, businessSeo, marketplaceItemSeo } from '../lib/seo';
 import { addFavourite, removeFavourite, submitAd, submitBusiness, syncFavourites, updateMyBusiness, type AdInput, type BusinessInput } from '../services/content';
 import type { Business, MarketplaceItem } from '../types';
 import { AUTH_TOAST_EVENT, useAuth } from './AuthContext';
@@ -139,6 +140,15 @@ export function UiProvider({ children }: { children: ReactNode }) {
       setUrlBusiness(null);
     }
   }, [deepLinkId, businesses, ready, toast, setUrlBusiness]);
+
+  // Apply per-post SEO metadata (canonical URL, OpenGraph, Twitter card, JSON-LD) while a listing modal is open.
+  useEffect(() => {
+    if (detailsBusiness) {
+      applyHead(buildHead(businessSeo(detailsBusiness)));
+    } else if (selectedProduct) {
+      applyHead(buildHead(marketplaceItemSeo(selectedProduct)));
+    }
+  }, [detailsBusiness, selectedProduct]);
 
   // ---- Actions -----------------------------------------------------------------------------------------------------
   const toggleBookmark = useCallback(

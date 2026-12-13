@@ -3,6 +3,7 @@ import React from 'react';
 import { formatTelUrl, formatWhatsAppUrl } from '../data/nigeriaData';
 import { cn } from '../lib/cn';
 import { formatStateLabel, hasDistinctStreetAddress, ratingSummary } from '../lib/format';
+import { paths } from '../lib/router';
 import { categoryByKey } from '../lib/search';
 import type { Business } from '../types';
 import { VerifiedBadge } from './ui/Badge';
@@ -49,16 +50,18 @@ export const BusinessCard: React.FC<BusinessCardProps> = ({ business, isSelected
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <h3 className="text-[17px] font-semibold leading-snug text-ink-900 dark:text-white">
-                <button
-                  type="button"
+                <a
+                  href={paths.business(business.id)}
                   onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
                     stop(e);
                     onViewDetails();
                   }}
                   className="text-left underline-offset-4 hover:underline"
                 >
                   {business.name}
-                </button>
+                </a>
               </h3>
               <p className="mt-0.5 text-sm font-medium text-jade-700 dark:text-jade-300">{categoryLabel}</p>
             </div>

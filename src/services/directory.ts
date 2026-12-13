@@ -120,6 +120,17 @@ export async function fetchDirectoryBusinessById(
   return res.item ?? null;
 }
 
+export async function fetchMarketplaceItemById(
+  id: string,
+  signal?: AbortSignal,
+): Promise<MarketplaceItem | null> {
+  const res = await apiFetch<{ item: MarketplaceItem }>(
+    `/api/v1/marketplace/ads/${encodeURIComponent(id)}`,
+    { signal },
+  );
+  return res.item ?? null;
+}
+
 export async function searchMarketplaceItems(
   params: {
     q?: string;

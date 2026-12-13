@@ -9,9 +9,11 @@ import { useData } from './context/DataContext';
 import { UiProvider } from './context/UiContext';
 import { type Route, useHash, usePathname, useRoute } from './lib/router';
 import { AboutPage } from './pages/AboutPage';
+import { BusinessPage } from './pages/BusinessPage';
 import { ContactPage } from './pages/ContactPage';
 import { ExplorePage } from './pages/ExplorePage';
 import { HomePage } from './pages/HomePage';
+import { MarketplaceItemPage } from './pages/MarketplaceItemPage';
 import { MarketplacePage } from './pages/MarketplacePage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { StatesPage } from './pages/StatesPage';
@@ -24,10 +26,14 @@ function pageFor(route: Route) {
     case 'state':
     case 'category':
       return <ExplorePage />;
+    case 'business':
+      return <BusinessPage id={route.id} />;
     case 'states':
       return <StatesPage />;
     case 'marketplace':
       return <MarketplacePage />;
+    case 'marketplaceItem':
+      return <MarketplaceItemPage id={route.id} />;
     case 'about':
       return <AboutPage />;
     case 'contact':

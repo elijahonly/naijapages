@@ -140,6 +140,31 @@ export async function listMarketplaceItems(
   };
 }
 
+export async function getMarketplaceItemById(
+  db: D1Database,
+  id: string,
+  viewer?: AuthSessionUser | null,
+) {
+  const row = await db
+    .prepare(
+      `SELECT m.*, b.is_verified AS linked_business_verified
+       FROM marketplace_items m
+       LEFT JOIN businesses b ON b.id = m.business_id AND b.status = 'approved'
+       WHERE m.id = ?`,
+    )
+    .bind(id)
+    .first<MarketplaceDbRow>();
+  if (!row) return null;
+  if (
+    row.status !== 'active' &&
+    viewer?.role !== 'admin' &&
+    viewer?.id !== row.owner_id
+  ) {
+    return null;
+  }
+  return mapMarketplaceRow(row);
+}
+
 export async function createMarketplaceAd(
   db: D1Database,
   user: AuthSessionUser,

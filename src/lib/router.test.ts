@@ -14,11 +14,14 @@ describe('parseRoute', () => {
     assert.deepEqual(parseRoute('/states'), { name: 'states' });
   });
 
-  it('reads state and category keys, case-insensitively', () => {
+  it('reads state, category, business, and marketplace post keys', () => {
     assert.deepEqual(parseRoute('/states/Lagos'), { name: 'state', key: 'lagos' });
     assert.deepEqual(parseRoute('/states/akwa-ibom'), { name: 'state', key: 'akwa-ibom' });
     assert.deepEqual(parseRoute('/categories/Food'), { name: 'category', key: 'food' });
     assert.deepEqual(parseRoute('/categories'), { name: 'explore' });
+    assert.deepEqual(parseRoute('/business/ngb_first-bank-of-nigeria-ltd'), { name: 'business', id: 'ngb_first-bank-of-nigeria-ltd' });
+    assert.deepEqual(parseRoute('/business'), { name: 'explore' });
+    assert.deepEqual(parseRoute('/marketplace/ad_123'), { name: 'marketplaceItem', id: 'ad_123' });
   });
 
   it('does not throw on malformed percent-encoding', () => {
@@ -30,6 +33,7 @@ describe('parseRoute', () => {
     assert.deepEqual(parseRoute('/about/team'), { name: 'notfound' });
     assert.deepEqual(parseRoute('/states/lagos/extra'), { name: 'notfound' });
     assert.deepEqual(parseRoute('/explore/pizza'), { name: 'notfound' });
+    assert.deepEqual(parseRoute('/business/id/extra'), { name: 'notfound' });
   });
 
   it('keeps the admin console on the hash', () => {
@@ -69,6 +73,8 @@ describe('paths', () => {
   it('builds stable URLs', () => {
     assert.equal(paths.state('akwa-ibom'), '/states/akwa-ibom');
     assert.equal(paths.category('Food'), '/categories/food');
+    assert.equal(paths.business('ngb_first-bank'), '/business/ngb_first-bank');
+    assert.equal(paths.marketplaceItem('ad_42'), '/marketplace/ad_42');
     assert.equal(paths.admin(), '/admin');
     assert.equal(paths.admin('users'), '/admin/users');
   });

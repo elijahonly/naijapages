@@ -100,6 +100,21 @@ export default defineConfig(() => {
           changeOrigin: false,
           xfwd: true,
         },
+        '/sitemap.xml': {
+          target: process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8787',
+          changeOrigin: false,
+          xfwd: true,
+        },
+        '/sitemaps': {
+          target: process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8787',
+          changeOrigin: false,
+          xfwd: true,
+        },
+        '/robots.txt': {
+          target: process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8787',
+          changeOrigin: false,
+          xfwd: true,
+        },
       },
     },
   };

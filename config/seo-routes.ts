@@ -22,6 +22,6 @@ export function buildSitemap(siteUrl: string): string {
 
 export function buildRobots(siteUrl: string): string {
   const base = siteUrl.replace(/\/+$/, '');
-  // The admin console lives behind a hash and a redirect page; keep the redirect page out of search results.
-  return `User-agent: *\nAllow: /\nDisallow: /admin.html\n\nSitemap: ${base}/sitemap.xml\n`;
+  // The admin console lives behind a hash and a redirect page; keep admin and API endpoints out of search results.
+  return `User-agent: *\nAllow: /\nDisallow: /admin.html\nDisallow: /api/\n\nSitemap: ${base}/sitemap.xml\n`;
 }

@@ -14,10 +14,12 @@ import { useMemo, useSyncExternalStore } from 'react';
 export type Route =
   | { name: 'home' }
   | { name: 'explore' }
+  | { name: 'business'; id: string }
   | { name: 'states' }
   | { name: 'state'; key: string }
   | { name: 'category'; key: string }
   | { name: 'marketplace' }
+  | { name: 'marketplaceItem'; id: string }
   | { name: 'about' }
   | { name: 'contact' }
   | { name: 'admin'; section: string }
@@ -50,8 +52,10 @@ export function parseRoute(pathname: string, hash = ''): Route {
   switch (first.toLowerCase()) {
     case 'explore':
       return second ? { name: 'notfound' } : { name: 'explore' };
+    case 'business':
+      return second ? { name: 'business', id: safeDecode(second) } : { name: 'explore' };
     case 'marketplace':
-      return second ? { name: 'notfound' } : { name: 'marketplace' };
+      return second ? { name: 'marketplaceItem', id: safeDecode(second) } : { name: 'marketplace' };
     case 'about':
       return second ? { name: 'notfound' } : { name: 'about' };
     case 'contact':
@@ -82,8 +86,10 @@ export function legacyHashToPath(hash: string): string | null {
 export const paths = {
   home: '/',
   explore: '/explore',
+  business: (id: string) => `/business/${encodeURIComponent(id)}`,
   states: '/states',
   marketplace: '/marketplace',
+  marketplaceItem: (id: string) => `/marketplace/${encodeURIComponent(id)}`,
   about: '/about',
   contact: '/contact',
   state: (key: string) => `/states/${encodeURIComponent(key)}`,
@@ -183,10 +189,16 @@ export function replaceQuery(params: URLSearchParams): void {
   emit();
 }
 
-/** A shareable link that opens one business's details (`?b=<id>`), whichever page it is opened on. */
+/** Canonical shareable link for a business listing (`/business/<id>`). */
 export function businessLink(id: string): string {
   const origin = isBrowser ? window.location.origin : '';
-  return `${origin}/explore?b=${encodeURIComponent(id)}`;
+  return `${origin}/business/${encodeURIComponent(id)}`;
+}
+
+/** Canonical shareable link for a marketplace post (`/marketplace/<id>`). */
+export function marketplaceItemLink(id: string): string {
+  const origin = isBrowser ? window.location.origin : '';
+  return `${origin}/marketplace/${encodeURIComponent(id)}`;
 }
 
 /** The current URL hash (used for in-page anchors such as #categories). */

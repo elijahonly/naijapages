@@ -23,6 +23,7 @@ import {
 import { MarketplaceItem } from '../types';
 import { MARKETPLACE_SAFETY_TIPS } from '../data/marketplaceData';
 import { formatTelUrl } from '../data/nigeriaData';
+import { marketplaceItemLink } from '../lib/router';
 
 interface ProductDetailsModalProps {
   item: MarketplaceItem | null;
@@ -67,7 +68,7 @@ const ProductDetails: React.FC<ProductDetailsModalProps & { item: MarketplaceIte
 
   const handleShareClick = () => {
     if (navigator.clipboard) {
-      navigator.clipboard.writeText(window.location.href);
+      navigator.clipboard.writeText(marketplaceItemLink(item.id));
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2500);
     }

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { MarketplaceItem } from '../types';
 import { formatWhatsAppUrl, formatTelUrl } from '../data/nigeriaData';
+import { paths } from '../lib/router';
 
 interface MarketplaceCardProps {
   item: MarketplaceItem;
@@ -122,7 +123,18 @@ export const MarketplaceCard: React.FC<MarketplaceCardProps> = ({
 
           {/* Title */}
           <h3 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white line-clamp-2 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors mb-2">
-            {item.title}
+            <a
+              href={paths.marketplaceItem(item.id)}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                onSelect(item);
+              }}
+              className="hover:underline"
+            >
+              {item.title}
+            </a>
           </h3>
 
           {/* Seller Business Info */}

@@ -5,6 +5,7 @@ import { rateLimitMiddleware } from './middleware/rateLimit';
 import { authRoutes } from './routes/auth';
 import { healthRoutes } from './routes/health';
 import { mediaRoutes } from './routes/media';
+import { seoRoutes } from './routes/seo';
 import { v1Routes } from './routes/v1';
 import {
   handleDiscoveryQueueBatch,
@@ -33,6 +34,7 @@ export function createApp(): Hono<AppEnv> {
   app.route('/api', healthRoutes);
   app.route('/api/media', mediaRoutes);
   app.route('/api/v1', v1Routes);
+  app.route('/', seoRoutes);
 
   app.notFound(async (c) => {
     if (c.req.path.startsWith('/api/')) {

@@ -5,6 +5,7 @@ import { optionalAuthMiddleware, requireActiveMember, requireAuth } from '../mid
 import {
   createMarketplaceAd,
   deleteAdByOwner,
+  getMarketplaceItemById,
   listMarketplaceItems,
 } from '../services/marketplaceService';
 import type { AppEnv } from '../types';
@@ -45,8 +46,33 @@ async function handleListAds(c: Context<AppEnv>) {
   }
 }
 
+async function handleGetAdById(c: Context<AppEnv>) {
+  try {
+    const id = c.req.param('id');
+    if (!id) {
+      return c.json(
+        { ok: false, error: { code: 'NOT_FOUND', message: 'Marketplace listing was not found.' } },
+        404,
+      );
+    }
+    const viewer = c.get('authUser') ?? null;
+    const item = await getMarketplaceItemById(c.env.DB, id, viewer);
+    if (!item) {
+      return c.json(
+        { ok: false, error: { code: 'NOT_FOUND', message: 'Marketplace listing was not found.' } },
+        404,
+      );
+    }
+    return jsonOk(c, { item });
+  } catch (err) {
+    return handleRouteError(c, err);
+  }
+}
+
 marketplaceRoutes.get('/ads', optionalAuthMiddleware, handleListAds);
 marketplaceRoutes.get('/items', optionalAuthMiddleware, handleListAds);
+marketplaceRoutes.get('/ads/:id', optionalAuthMiddleware, handleGetAdById);
+marketplaceRoutes.get('/items/:id', optionalAuthMiddleware, handleGetAdById);
 
 marketplaceRoutes.post('/ads', requireActiveMember, async (c) => {
   try {
