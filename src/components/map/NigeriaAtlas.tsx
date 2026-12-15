@@ -290,7 +290,7 @@ export function NigeriaAtlas({ stats, loaded, selectedKey: previewKey, onSelect,
   const ready3d = mode === 'webgl';
 
   const labelClass =
-    'pointer-events-none absolute left-0 top-0 z-20 whitespace-nowrap rounded-xl px-3 py-1.5 text-ivory opacity-0 shadow-xl transition-opacity duration-200 ' +
+    'pointer-events-none absolute left-0 top-0 z-20 whitespace-nowrap rounded-xl px-3 py-1.5 opacity-0 shadow-xl transition-opacity duration-200 ' +
     'after:absolute after:left-1/2 after:top-full after:h-2 after:w-px after:-translate-x-1/2 after:bg-current';
 
   return (
@@ -347,7 +347,7 @@ export function NigeriaAtlas({ stats, loaded, selectedKey: previewKey, onSelect,
         </p>
       )}
 
-      <div className={cn('pointer-events-none absolute inset-0 transition-opacity', selectedKey && 'hidden', hoverInfo && 'opacity-40')}>
+      <div className={cn('pointer-events-none absolute inset-0', selectedKey && 'hidden')}>
         {LANDMARKS.map(({ key, label }) => (
           <span
             key={key}
@@ -373,7 +373,7 @@ export function NigeriaAtlas({ stats, loaded, selectedKey: previewKey, onSelect,
           </span>
         ))}
       </div>
-      <div ref={hoverLabelRef} aria-hidden="true" className={cn(labelClass, 'bg-ink-950/95 ring-1 ring-white/15', !showHover && 'hidden')}>
+      <div ref={hoverLabelRef} aria-hidden="true" className={cn(labelClass, 'bg-ink-950/95 text-ivory ring-1 ring-white/15', !showHover && 'hidden')}>
         {showHover && (
           <>
             <span className="flex items-center justify-between gap-2 text-sm font-semibold">

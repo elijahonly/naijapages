@@ -44,7 +44,7 @@ export function StateCard({ selected, summary, loaded, onSelect }: StateCardProp
           {loaded && <span className="hidden sm:inline">{count.toLocaleString('en-NG')} {count === 1 ? 'business' : 'businesses'}</span>}
           <Link
             to={paths.state(selected.key)}
-            aria-label={`Open ${label(selected)} directory`}
+            aria-label={`Open directory for ${label(selected)}`}
             className="flex h-11 items-center gap-2 rounded-full bg-jade-200 px-4 font-bold text-jade-950 transition hover:bg-jade-100"
           >
             Open directory <ArrowRight className="size-4" aria-hidden="true" />
