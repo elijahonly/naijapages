@@ -15,7 +15,7 @@ export interface AtlasRendererProps {
   selectedKey: string | null;
   /** State highlighted by keyboard or hover from outside the renderer. */
   focusKey: string | null;
-  onActivate: (key: string | null) => void;
+  onActivate: AtlasActivation;
   onHover: (key: string | null) => void;
   /** Pixel position of a state's label anchor inside the map container, or null when it is off-screen. */
   onProject?: (project: AtlasProject) => void;
@@ -23,3 +23,6 @@ export interface AtlasRendererProps {
 
 /** CSS pixels relative to the map. Capital lights and the state's label anchor can differ. */
 export type AtlasProject = (key: string, capital?: boolean) => { x: number; y: number } | null;
+
+/** SVG clicks, WebGL pointer releases and projected city labels share the same gesture. */
+export type AtlasActivation = (key: string | null, event: Pick<MouseEvent, 'timeStamp' | 'clientX' | 'clientY'>) => void;

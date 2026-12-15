@@ -38,7 +38,8 @@ function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onActivate, onHo
 
   const paths = useMemo(() => new Map(geo.states.map((s) => [s.key, stateToSvgPath(s, SCALE)])), [geo]);
   const peak = useMemo(() => maxCount(stats), [stats]);
-  const active = focusKey ?? selectedKey;
+  const detail = geo.states.length === 1;
+  const active = detail ? null : focusKey ?? selectedKey;
 
   const colours = useMemo(() => {
     const out = new Map<string, { top: string; wall: string }>();
@@ -120,13 +121,13 @@ function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onActivate, onHo
       aria-hidden="true"
       focusable="false"
       onPointerMove={(e) => {
-        if (e.pointerType === 'touch') return;
+        if (detail || e.pointerType === 'touch') return;
         onHover(keyFromEvent(e));
       }}
       onPointerLeave={() => onHover(null)}
       onClick={(e) => {
         const key = keyFromEvent(e);
-        onActivate(key);
+        onActivate(key, e);
       }}
     >
       <defs>
@@ -170,9 +171,13 @@ function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onActivate, onHo
       )}
 
       {/* Ground shadow for the whole country, then each state's wall and top. */}
-      <g filter="url(#ng-drop)">
+      <g filter="url(#ng-drop)" pointerEvents="none">
         {geo.states.map((s) => (
-          <use key={`w-${s.key}`} href={`#ng-${s.key}`} fill={colours.get(s.key)?.wall} transform={`translate(0 ${WALL})`} />
+          <g key={s.key} fill={colours.get(s.key)?.wall}>
+            {(detail ? [32, 26, 20, 14, 8, 2] : [WALL, WALL / 2]).map((depth) => (
+              <use key={depth} href={`#ng-${s.key}`} transform={`translate(0 ${depth})`} />
+            ))}
+          </g>
         ))}
       </g>
       <g stroke={PALETTE.groove} strokeWidth={1.65} strokeLinejoin="round" style={{ vectorEffect: 'non-scaling-stroke' }}>

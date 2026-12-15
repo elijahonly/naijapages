@@ -73,3 +73,40 @@ export function stateToSvgPath(state: GeoState, scale: number, originX = 0, orig
   }
   return parts.join('');
 }
+
+/** Recenter a state's real rings without changing the shared national geometry or its aspect ratio.
+ * Scale both axes by the longest side so tall states and the narrow Lagos coast use the same camera.
+ * The adjusted Mercator transform keeps the capital pin in exactly the same geographic position.
+ */
+export function isolateState(geo: NigeriaGeo, key: string): NigeriaGeo {
+  const state = geo.byKey.get(key);
+  if (!state) throw new Error(`Unknown map boundary: ${key}`);
+  const [west, south, east, north] = state.bbox;
+  const cx = (west + east) / 2;
+  const cy = (south + north) / 2;
+  const span = Math.max(east - west, north - south);
+  const point = ([x, y]: [number, number]): [number, number] => [(x - cx) / span, (y - cy) / span];
+  const local: GeoState = {
+    ...state,
+    anchor: point(state.anchor),
+    centroid: point(state.centroid),
+    bbox: [...point([west, south]), ...point([east, north])],
+    area: state.area / (span * span),
+    polygons: state.polygons.map((rings) => rings.map((ring) =>
+      ring.map((coordinate, i) => (coordinate - (i % 2 === 0 ? cx : cy)) / span),
+    )),
+  };
+  const { mercatorCenter: [mx, my], mercatorWidth } = geo.meta;
+  return {
+    meta: {
+      ...geo.meta,
+      count: 1,
+      bounds: local.bbox,
+      precision: geo.meta.precision / span,
+      mercatorCenter: [mx + cx * mercatorWidth, my + cy * mercatorWidth],
+      mercatorWidth: mercatorWidth * span,
+    },
+    states: [local],
+    byKey: new Map([[local.key, local]]),
+  };
+}

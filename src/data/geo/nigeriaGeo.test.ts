@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { signedDistance, type Ring } from '../../../scripts/build-nigeria-geo-lib.ts';
 import { STATES_DATA } from '../nigeriaData.ts';
 import { STATE_CAPITALS as CAPITALS } from './capitals.ts';
-import { decodeNigeriaGeo, projectLonLat, stateToSvgPath } from './nigeriaGeo.ts';
+import { decodeNigeriaGeo, isolateState, projectLonLat, stateToSvgPath } from './nigeriaGeo.ts';
 import raw from './nigeriaStates.json' with { type: 'json' };
 import type { GeoState, NigeriaGeoFile } from './types.ts';
 
@@ -112,5 +112,37 @@ describe('Nigeria boundary dataset', () => {
     assert.match(d, /^M-?\d/);
     assert.ok(d.endsWith('Z'));
     assert.ok((d.match(/L/g) ?? []).length >= 30);
+  });
+});
+
+describe('individual state maps', () => {
+  it('centres all 37 boundaries without distorting rings or moving capitals', () => {
+    const snapshot = structuredClone(geo);
+    for (const original of geo.states) {
+      const { key } = original;
+      const local = isolateState(geo, key);
+      const [state] = local.states;
+      assert.equal(local.states.length, 1);
+      assert.equal(local.byKey.get(key), state);
+      assert.deepEqual(local.meta.bounds, state.bbox);
+      const [west, south, east, north] = state.bbox;
+      assert.ok(Math.abs(west + east) < 1e-6 && Math.abs(south + north) < 1e-6, key);
+      assert.ok(Math.abs(Math.max(east - west, north - south) - 1) < 1e-6, key);
+      const [w, s, e, n] = original.bbox;
+      assert.ok(Math.abs((east - west) / (north - south) - (e - w) / (n - s)) < 1e-6, key);
+      assert.deepEqual(state.polygons.map(p => p.map(r => r.length)), original.polygons.map(p => p.map(r => r.length)));
+      assert.ok(contains(state, ...state.anchor), key);
+      const [lat, lon] = CAPITALS[key];
+      const [x, y] = projectLonLat(local.meta, lon, lat);
+      assert.ok(contains(state, x, y), key);
+      const [nx, ny] = projectLonLat(geo.meta, lon, lat);
+      assert.ok(Math.abs((x - west) / (east - west) - (nx - w) / (e - w)) < 1e-6, key);
+      assert.ok(Math.abs((y - south) / (north - south) - (ny - s) / (n - s)) < 1e-6, key);
+    }
+    assert.deepEqual(geo, snapshot);
+  });
+
+  it('rejects an unknown state', () => {
+    assert.throws(() => isolateState(geo, 'unknown'), /Unknown map boundary/);
   });
 });

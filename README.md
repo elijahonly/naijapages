@@ -60,7 +60,7 @@ Every public business listing comes either from genuine member submissions or fr
 - **[docs/SECURITY.md](docs/SECURITY.md)** — security architecture and production hardening checklist.
 - **[docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)** — colours, type, components, motion and accessibility defaults of the redesigned public site.
 
-## 5. The homepage map
+## 5. National and state maps
 
 The homepage centrepiece is an interactive 3D map of Nigeria's 36 states and the FCT. It is drawn with Three.js, loaded
 as a separate chunk only after the page is idle, and always sits on top of a real SVG map so the page is complete before
@@ -68,10 +68,17 @@ as a separate chunk only after the page is idle, and always sits on top of a rea
 get by default when save-data is on, a software rasteriser is detected or the device is very low-end. Visitors who prefer
 reduced motion still get the 3D map with immediate navigation and no intro or idle animation.
 
-Click or tap a state or a city label to open its business directory. Drag to rotate the 3D map and use Ctrl/Cmd +
-scroll to zoom. Plain scrolling moves the page. With the map focused, arrow keys move between states, Enter opens the
-directory, Space previews a state and Escape clears the preview. The state picker also previews a state and limits
-search to that location. Use **Open directory** to browse all its listings.
+Tap or click a state or city label once to preview the state and scope the homepage search. Double-tap or
+double-click the same place to open its directory. Both taps must fall within 500 ms and 32 CSS pixels.
+Dragging rotates the 3D map. Use the zoom controls or Ctrl/Cmd + scroll to zoom. Plain scrolling moves the page.
+Arrow keys move between states, Enter opens the directory, Space previews a state and Escape resets the view.
+The state picker and **Open directory** link also work without a double-tap.
+
+Each of the 36 state directories and the FCT displays its own 3D boundary and capital above the listings.
+Drag or use arrow keys to rotate, then double-tap the shape or press Enter to jump to the results.
+The street map in the results still shows individual businesses. The pause button stops the animated effects.
+On devices with WebGL that default to the lightweight view, **Enable 3D** opts into the low-power scene for
+the rest of the current page session.
 
 - **Boundaries** come from Natural Earth 1:10m Admin-1 (public domain), pinned to an exact upstream commit.
   `npm run geo:build` re-downloads that file and rewrites `src/data/geo/nigeriaStates.json`, the logo outline and the favicon.
