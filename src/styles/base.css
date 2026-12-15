@@ -159,27 +159,31 @@
   }
 }
 
-/* The marketplace callout in the hero: a slow sheen passes over it now and then, so it reads as something to press. */
-.market-sheen {
-  position: relative;
-  overflow: hidden;
+/* The homepage atlas sits in its own pool of light. Only the map column carries the chart grid. */
+.home-hero {
+  background: radial-gradient(ellipse 55% 90% at 73% 47%, #11403e 0%, #092430 54%, transparent 100%), #071523;
 }
-.market-sheen::after {
-  content: '';
+.home-hero h1 {
+  font-variation-settings: 'opsz' 88;
+  font-weight: 470;
+  line-height: 1.035;
+  letter-spacing: -0.025em;
+  word-spacing: 0.06em;
+}
+.atlas-grid {
   position: absolute;
-  inset: 0;
-  background: linear-gradient(105deg, transparent 35%, rgb(255 236 190 / 0.14) 50%, transparent 65%);
-  transform: translateX(-100%);
-  animation: market-sheen 7s var(--ease-soft) 2.6s infinite;
+  inset: -24% -35%;
+  z-index: -1;
   pointer-events: none;
+  background:
+    radial-gradient(circle, transparent 0 39%, #95f4d724 39.1%, transparent 39.25% 49%, #95f4d71c 49.1%, transparent 49.25%),
+    linear-gradient(#95f4d712 1px, transparent 1px) center / 46px 46px,
+    linear-gradient(90deg, #95f4d712 1px, transparent 1px) center / 46px 46px;
+  mask-image: radial-gradient(ellipse at 50% 46%, #000 18%, transparent 70%);
 }
-@keyframes market-sheen {
-  0% {
-    transform: translateX(-100%);
-  }
-  22%,
-  100% {
-    transform: translateX(100%);
+@media (width < 64rem) {
+  .home-hero {
+    background: radial-gradient(ellipse 90% 48% at 50% 74%, #11403e, transparent), #071523;
   }
 }
 
@@ -195,4 +199,72 @@
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+.atlas-trace {
+  stroke-dasharray: 1;
+  animation: atlas-trace 1.7s var(--ease-soft) both;
+}
+@keyframes atlas-trace {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+
+/* Label positions follow projected capitals through camera rotation, zoom and resize. */
+.atlas-landmark {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+}
+.atlas-landmark > a {
+  pointer-events: auto;
+  position: absolute;
+  bottom: 13px;
+  left: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: clamp(0.68rem, 1vw, 0.8rem);
+  font-weight: 650;
+  line-height: 1.25;
+  padding: 0.24rem 0.54rem;
+  border-radius: 0.42rem;
+  background: rgb(4 30 35 / 90%);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 16%), 0 0 0 1px rgb(255 255 255 / 20%);
+}
+.atlas-landmark > a:hover,
+.atlas-landmark > a:focus-visible {
+  background: #ffe2a3;
+  color: #071523;
+}
+.atlas-landmark[data-place="lagos"] > a,
+.atlas-landmark[data-place="rivers"] > a {
+  bottom: auto;
+  top: 13px;
+}
+.atlas-landmark[data-place="rivers"] > a {
+  transform: translateX(-15%);
+}
+.atlas-landmark::before,
+.atlas-landmark::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  background: #ffe2a3;
+  box-shadow: 0 0 0 2px #c99639, 0 0 10px #ffbd3a;
+}
+.atlas-landmark::after {
+  box-shadow: none;
+  animation: atlas-pulse 3.6s ease-out infinite;
+}
+.atlas-landmark:nth-child(2)::after { animation-delay: -0.9s; }
+.atlas-landmark:nth-child(3)::after { animation-delay: -1.8s; }
+.atlas-landmark:nth-child(4)::after { animation-delay: -2.7s; }
+@keyframes atlas-pulse {
+  0% { transform: scale(1); opacity: 0.65; }
+  48%, 100% { transform: scale(5); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .atlas-landmark::after { display: none; }
 }

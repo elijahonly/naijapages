@@ -1,4 +1,4 @@
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight, ChevronDown } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useData } from '../../context/DataContext';
 import { cn } from '../../lib/cn';
@@ -6,14 +6,23 @@ import { paths } from '../../lib/router';
 import { DIRECTORY_CATEGORIES } from '../../lib/search';
 import { Container } from '../ui/Container';
 import { Link } from '../ui/Link';
-import { SectionHeading } from '../ui/SectionHeading';
 import { categoryIcon } from './categoryMeta';
 
 /** What people usually look for first. Used until real listing counts say otherwise. */
 const DEFAULT_ORDER = ['Food', 'Health', 'Hotels', 'Retail', 'Auto', 'Education', 'Finance', 'Services', 'Beauty', 'Artisans', 'Tech'];
 const FIRST_SCREEN = 8;
 
-/** Categories as a quiet, scannable index: line icon, name, how many businesses are in it. No cards, no colour wall. */
+const ICON_TONES: Record<string, string> = {
+  Food: 'bg-orange-50 text-orange-700',
+  Health: 'bg-rose-50 text-rose-700',
+  Hotels: 'bg-sky-50 text-sky-700',
+  Retail: 'bg-violet-50 text-violet-700',
+  Finance: 'bg-teal-50 text-teal-700',
+  Auto: 'bg-blue-50 text-blue-700',
+  Services: 'bg-indigo-50 text-indigo-700',
+  Beauty: 'bg-pink-50 text-pink-700',
+};
+
 export function CategoryIndex() {
   const { businesses } = useData();
   const [expanded, setExpanded] = useState(false);
@@ -39,56 +48,51 @@ export function CategoryIndex() {
   const shown = expanded ? ordered : ordered.slice(0, FIRST_SCREEN);
 
   return (
-    <section id="categories" aria-labelledby="categories-title" className="py-20 sm:py-28">
+    <section id="categories" aria-labelledby="categories-title" className="border-b border-ink-200/70 bg-white py-10 sm:py-14 dark:border-ink-800 dark:bg-ink-950">
       <Container>
-        <SectionHeading
-          id="categories-title"
-          title="Browse businesses by category"
-          description="Every business on NaijaPages belongs to one of these. Pick one to see who is listed, state by state."
-          action={
-            <Link to={paths.explore} className="text-sm font-semibold text-ink-900 underline decoration-ink-300 underline-offset-[6px] transition hover:decoration-jade-600 dark:text-white">
-              View all businesses
-            </Link>
-          }
-        />
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <h2 id="categories-title" className="type-title text-[clamp(1.8rem,3vw,2.5rem)] text-ink-950 dark:text-white">Browse by category</h2>
+          {ordered.length > FIRST_SCREEN && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              aria-expanded={expanded}
+              aria-controls="category-list"
+              className="flex items-center gap-2 rounded py-2 text-sm font-bold text-jade-700 hover:text-jade-900 dark:text-jade-200 dark:hover:text-white"
+            >
+              {expanded ? 'Show fewer categories' : `All ${ordered.length} categories`}
+              <ChevronDown className={cn('size-4 transition-transform', expanded && 'rotate-180')} aria-hidden="true" />
+            </button>
+          )}
+        </div>
 
-        <ul className="mt-12 grid grid-cols-1 gap-x-16 border-t border-ink-200 md:grid-cols-2 dark:border-ink-800">
+        <ul id="category-list" className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4 lg:gap-4">
           {shown.map((c) => {
             const Icon = categoryIcon(c.key);
             const n = counts.get(c.key.toLowerCase()) ?? 0;
             return (
-              <li key={c.key} className="border-b border-ink-200 dark:border-ink-800">
+              <li key={c.key}>
                 <Link
                   to={paths.category(c.key)}
-                  className="group -mx-3 flex items-center gap-4 rounded-2xl px-3 py-5 transition-colors hover:bg-ink-100/70 dark:hover:bg-ink-900"
+                  className="group flex h-full flex-col items-start gap-3 rounded-2xl border border-ink-200/90 p-4 transition hover:-translate-y-0.5 hover:border-jade-400 hover:shadow-md sm:flex-row sm:items-center dark:border-ink-800 dark:bg-ink-900 dark:hover:border-jade-400"
                 >
-                  <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-ink-100 text-ink-700 transition-colors group-hover:bg-jade-600 group-hover:text-white dark:bg-ink-800 dark:text-ink-200">
-                    <Icon className="h-5 w-5" aria-hidden="true" />
+                  <span className={cn('grid size-11 shrink-0 place-items-center rounded-xl', ICON_TONES[c.key] ?? 'bg-jade-50 text-jade-700')}>
+                    <Icon className="size-[21px]" aria-hidden="true" />
                   </span>
-                  <span className="type-subtitle min-w-0 flex-1 text-[1.45rem] leading-tight text-ink-950 sm:text-[1.65rem] dark:text-white">{c.label}</span>
-                  {n > 0 && (
-                    <span className="text-sm tabular-nums text-ink-500 dark:text-ink-300">
-                      {n}
-                      <span className="sr-only"> {n === 1 ? 'business' : 'businesses'}</span>
-                    </span>
-                  )}
-                  <ArrowUpRight className="h-4 w-4 shrink-0 -translate-x-1 text-ink-400 opacity-0 transition group-hover:translate-x-0 group-hover:opacity-100" aria-hidden="true" />
+                  <span className="flex-1">
+                    <span className="block text-sm font-bold text-ink-950 dark:text-white">{c.label}</span>
+                    {n > 0 && (
+                      <span className="mt-1 block text-xs tabular-nums text-ink-600 dark:text-ink-300">
+                        {n.toLocaleString('en-NG')} {n === 1 ? 'business' : 'businesses'}
+                      </span>
+                    )}
+                  </span>
+                  <ArrowUpRight className="hidden size-4 shrink-0 text-ink-400 transition group-hover:text-jade-600 sm:block" aria-hidden="true" />
                 </Link>
               </li>
             );
           })}
         </ul>
-
-        {ordered.length > FIRST_SCREEN && (
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            aria-expanded={expanded}
-            className={cn('mt-8 rounded-full px-5 py-2.5 text-sm font-semibold ring-1 ring-inset ring-ink-300 text-ink-800 transition hover:bg-ink-100 dark:text-ink-100 dark:ring-ink-700 dark:hover:bg-ink-800')}
-          >
-            {expanded ? 'Show fewer categories' : `Show all ${ordered.length} categories`}
-          </button>
-        )}
       </Container>
     </section>
   );

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import raw from '../src/data/geo/nigeriaStates.json' with { type: 'json' };
 import type { NigeriaGeoFile } from '../src/data/geo/types.ts';
-import { buildOutline } from './build-nigeria-geo.ts';
+import { readFileSync } from 'node:fs';
+import { buildOutline, faviconSvg } from './build-nigeria-geo.ts';
 import {
   ISO_TO_KEY,
   outerLoops,
@@ -99,6 +100,14 @@ describe('national outline', () => {
     assert.ok(simplifyClosed(jagged, 0.1).length < jagged.length);
     const spiky: Ring = [[0, 0], [5, 0], [5.0, -20], [5.01, 0], [10, 0], [10, 10], [0, 10], [0, 5], [0, 4], [0, 3]];
     assert.ok(removeSpikes(spiky).length < spiky.length);
+  });
+
+  it('keeps the shipped flag favicon in sync with the boundary generator', () => {
+    const svg = faviconSvg(buildOutline(raw as unknown as NigeriaGeoFile));
+    assert.equal(svg, readFileSync(new URL('../public/favicon.svg', import.meta.url), 'utf8'));
+    assert.deepEqual([...svg.matchAll(/stop-color="(.*?)"/g)].map((m) => m[1]), [
+      '#008751', '#008751', '#fff', '#fff', '#008751',
+    ]);
   });
 
   it('draws the real national outline as one closed shape with Abuja inside it', () => {

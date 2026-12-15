@@ -1,4 +1,12 @@
 import type { GeoState } from '../../data/geo/nigeriaGeo';
+import { getStateByKey } from '../../lib/places';
+import { paths } from '../../lib/router';
+
+/** A blank part of the map resets the preview. An empty directory is still a valid destination. */
+export function atlasDestination(key: string | null) {
+  const state = key && getStateByKey(key);
+  return state ? { key: state.key, href: paths.state(state.key) } : null;
+}
 
 export type Direction = 'up' | 'down' | 'left' | 'right';
 

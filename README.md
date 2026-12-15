@@ -66,15 +66,19 @@ The homepage centrepiece is an interactive 3D map of Nigeria's 36 states and the
 as a separate chunk only after the page is idle, and always sits on top of a real SVG map so the page is complete before
 (or without) WebGL. The SVG map is the fallback when WebGL is unavailable or its context is lost, and it is what visitors
 get by default when save-data is on, a software rasteriser is detected or the device is very low-end. Visitors who prefer
-reduced motion still get the 3D map, without the intro and idle animation. Arrow keys move between neighbouring states,
-Enter selects, Escape clears; Ctrl/Cmd + scroll zooms (plain scrolling is never captured).
+reduced motion still get the 3D map with immediate navigation and no intro or idle animation.
+
+Click or tap a state or a city label to open its business directory. Drag to rotate the 3D map and use Ctrl/Cmd +
+scroll to zoom. Plain scrolling moves the page. With the map focused, arrow keys move between states, Enter opens the
+directory, Space previews a state and Escape clears the preview. The state picker also previews a state and limits
+search to that location. Use **Open directory** to browse all its listings.
 
 - **Boundaries** come from Natural Earth 1:10m Admin-1 (public domain), pinned to an exact upstream commit.
   `npm run geo:build` re-downloads that file and rewrites `src/data/geo/nigeriaStates.json`, the logo outline and the favicon.
   Borders are approximate at 1:10m (small states can differ from official areas by a few percent to ~25%); the map is a
   navigation aid, not a survey.
-- **Numbers on the map are real.** State cards show counts computed from the directory data that is actually loaded;
-  nothing is invented, and states with no listings say so.
+- **Listing counts** come from the loaded directory. Hover over a state to see its count. Every state opens
+  its own directory, including those with no listings yet.
 - **Debug / testing:** append `?atlas=svg|low|medium|high` to force a renderer or quality tier.
 - **SEO:** `vite build` also writes `sitemap.xml` and `robots.txt` (state, category and static pages). Set
   `VITE_SITE_URL` to your production origin (default `https://naijapages.com.ng`) so canonical URLs, Open Graph tags and

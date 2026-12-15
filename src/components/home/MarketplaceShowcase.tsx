@@ -120,7 +120,7 @@ function SellCard({ onPost }: { onPost: () => void }) {
 }
 
 /**
- * The marketplace, given its own place right under the hero: what can be bought and sold, how much of each is on offer
+ * The marketplace, after the business categories: what can be bought and sold, how much of each is on offer
  * now, and the newest real ads. Nothing here is invented. With no ads yet, the section says so and invites the first one.
  */
 export function MarketplaceShowcase() {
@@ -140,7 +140,7 @@ export function MarketplaceShowcase() {
   const hasAds = latest.length > 0;
 
   return (
-    <section id="marketplace" aria-labelledby="marketplace-title" className="scroll-mt-24 pt-16 sm:pt-24">
+    <section id="marketplace" aria-labelledby="marketplace-title" className="scroll-mt-24 py-16 sm:py-20">
       <Container>
         <SectionHeading
           id="marketplace-title"
@@ -155,9 +155,9 @@ export function MarketplaceShowcase() {
           title="Buy and sell across Nigeria"
           description="Phones, cars, fashion, property and more, from people and businesses in every state. Posting is free, and you deal with the seller directly."
           action={
-            <div className="flex flex-wrap gap-3">
+            <div className="flex flex-wrap gap-3 sm:flex-col sm:items-end lg:flex-row">
               <ButtonLink to={paths.marketplace} variant="primary" size="lg" trailing={<ArrowRight className="h-4 w-4" aria-hidden="true" />}>
-                Browse the marketplace
+                Browse marketplace
               </ButtonLink>
               {hasAds && (
                 <Button variant="brass" size="lg" leading={<Plus className="h-4 w-4" aria-hidden="true" />} onClick={ui.openPostAd}>
@@ -176,7 +176,7 @@ export function MarketplaceShowcase() {
               <li key={c.key}>
                 <Link
                   to={marketplaceCategoryUrl(c.key)}
-                  className="group relative flex h-full items-center gap-3 rounded-2xl bg-white p-3.5 ring-1 ring-ink-200/90 transition-[box-shadow,transform] duration-300 hover:-translate-y-0.5 hover:shadow-lg hover:ring-brass-400/70 sm:flex-col sm:items-start sm:gap-0 sm:p-5 dark:bg-ink-900 dark:ring-ink-800 dark:hover:ring-brass-400/60"
+                  className="group relative flex h-full items-center gap-3 rounded-2xl bg-white p-3.5 max-[440px]:flex-col max-[440px]:items-start ring-1 ring-ink-200/90 transition-[box-shadow,transform] duration-300 hover:-translate-y-0.5 hover:shadow-lg hover:ring-brass-400/70 sm:flex-col sm:items-start sm:gap-0 sm:p-5 dark:bg-ink-900 dark:ring-ink-800 dark:hover:ring-brass-400/60"
                 >
                   <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-ink-100 text-ink-700 transition-colors duration-300 group-hover:bg-ink-950 group-hover:text-brass-300 sm:h-12 sm:w-12 dark:bg-ink-800 dark:text-ink-200 dark:group-hover:bg-brass-400 dark:group-hover:text-ink-950">
                     <Icon className="h-5 w-5" aria-hidden="true" />

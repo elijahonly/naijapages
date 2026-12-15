@@ -1,4 +1,4 @@
-import { ArrowRight, ShoppingBag } from 'lucide-react';
+import { ArrowUpRight, BookOpen, ShoppingBag } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useData } from '../../context/DataContext';
 import { getStateByKey } from '../../lib/places';
@@ -7,90 +7,82 @@ import { summariseByState, toMapStats } from '../../lib/stateStats';
 import { NigeriaAtlas } from '../map/NigeriaAtlas';
 import { SearchBox } from '../search/SearchBox';
 import { Container } from '../ui/Container';
-import { StageBackdrop } from '../ui/PageBand';
 import { Link } from '../ui/Link';
 import { POPULAR_PLACES } from './categoryMeta';
 import { StateCard } from './StateCard';
 
-/**
- * The first thing anyone sees: a sculpted map of Nigeria, one sentence about what NaijaPages is for, and search.
- * Everything on the map comes from the real directory; with no listings it is a calm, even relief.
- */
 export function Hero() {
-  const { businesses, marketplaceItems } = useData();
+  const { businesses, ready, error } = useData();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const adCount = useMemo(() => marketplaceItems.filter((i) => !i.status || i.status === 'active').length, [marketplaceItems]);
-
   const summaries = useMemo(() => summariseByState(businesses), [businesses]);
   const stats = useMemo(() => toMapStats(summaries), [summaries]);
   const selected = selectedKey ? (getStateByKey(selectedKey) ?? null) : null;
+  const loaded = ready && (!error || businesses.length > 0);
 
   return (
-    <section data-hero aria-labelledby="hero-title" className="surface-dark relative isolate -mt-[4.25rem] overflow-hidden rounded-b-[2rem] bg-ink-950 text-ivory sm:rounded-b-[3rem]">
-      <StageBackdrop variant="hero" />
-
-      <Container className="grid grid-cols-1 pb-6 pt-[5.5rem] sm:pt-28 lg:min-h-[clamp(780px,100svh,1040px)] lg:grid-cols-12 lg:items-center lg:pb-16 lg:pt-28">
-        <div className="relative z-10 lg:col-span-5">
-          <h1 id="hero-title" className="type-display text-[clamp(2.7rem,5.6vw,5rem)] text-ivory">
-            Discover Nigeria, one place at a time.
+    <section data-hero aria-labelledby="hero-title" className="home-hero surface-dark relative isolate -mt-[4.3125rem] overflow-hidden text-white">
+      <Container className="grid grid-cols-1 items-center gap-7 pb-8 pt-24 sm:pb-12 sm:pt-28 lg:grid-cols-[46%_54%] lg:gap-0 lg:pb-10 lg:pt-24">
+        <div className="relative z-10 mx-auto w-full min-w-0 max-w-xl lg:mx-0 lg:pb-4">
+          <p className="flex items-center gap-3 text-[11px] font-bold uppercase tracking-[0.18em] text-jade-300 sm:text-xs">
+            <span aria-hidden="true" className="h-px w-8 bg-jade-300" />
+            Nigeria’s business directory
+          </p>
+          <h1 id="hero-title" className="type-display mt-4 text-[clamp(2.45rem,11.1vw,4.9rem)] sm:mt-5 lg:text-[clamp(3.5rem,5.55vw,4.6rem)]">
+            Find businesses<br />across <em className="text-jade-300">Nigeria.</em>
           </h1>
-          <p className="mt-5 max-w-md text-base leading-relaxed text-ivory/70 sm:text-[17px]">
-            Find businesses, services and places across all 36 states and the FCT, then call or message them directly.
+          <p className="mt-4 max-w-[27rem] text-[15px] leading-relaxed text-white/75 sm:mt-6 sm:text-[17px]">
+            Discover shops and services in all 36 states and the FCT. Call or message businesses directly.
           </p>
 
-          <SearchBox variant="hero" inputId="hero-search" scope={selected} onClearScope={() => setSelectedKey(null)} className="mt-7 max-w-xl sm:mt-8 lg:max-w-[28rem]" />
+          <SearchBox
+            variant="home"
+            inputId="hero-search"
+            scope={selected}
+            onClearScope={() => setSelectedKey(null)}
+            placeholder={selected ? 'Search' : 'Business, service or place'}
+            className="mt-6 max-w-lg sm:mt-8"
+          />
 
-          <p className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-ivory/65">
-            <span>Popular</span>
+          <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs sm:gap-x-4 sm:text-sm">
+            <span className="text-white/65">Popular</span>
             {POPULAR_PLACES.slice(0, 4).map((p) => (
-              <Link key={p.stateKey} to={paths.state(p.stateKey)} className="rounded text-ivory/90 underline decoration-ivory/25 underline-offset-4 transition hover:decoration-brass-300">
+              <Link key={p.stateKey} to={paths.state(p.stateKey)} className="rounded py-1 font-medium text-white/90 underline decoration-white/25 underline-offset-4 transition hover:text-jade-200 hover:decoration-jade-300">
                 {p.label}
               </Link>
             ))}
-          </p>
-
-          {/* The second way in: the marketplace. A glass card rather than a button, so search keeps the hero's one brass action. */}
-          <Link
-            to={paths.marketplace}
-            className="market-sheen group mt-7 flex max-w-xl items-center gap-4 rounded-2xl bg-white/[0.06] p-3 pr-5 ring-1 ring-inset ring-white/[0.12] backdrop-blur-md transition-[background-color,box-shadow] duration-300 hover:bg-white/[0.1] hover:ring-brass-400/50 sm:mt-8 lg:max-w-[28rem]"
-          >
-            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-brass-400/15 text-brass-300 ring-1 ring-inset ring-brass-300/25 transition-colors group-hover:bg-brass-400 group-hover:text-ink-950">
-              <ShoppingBag className="h-5 w-5" aria-hidden="true" />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-[15px] font-semibold text-ivory">Shop the NaijaPages Marketplace</span>
-              <span className="mt-0.5 block truncate text-[13px] text-ivory/60">
-                {adCount > 0 ? (
-                  <>
-                    {adCount.toLocaleString('en-NG')} {adCount === 1 ? 'ad' : 'ads'} for sale
-                    <span className="hidden sm:inline">: phones, cars, fashion and more</span>
-                  </>
-                ) : (
-                  'Phones, cars, fashion and more'
-                )}
-              </span>
-            </span>
-            <ArrowRight className="h-4 w-4 shrink-0 text-ivory/55 transition group-hover:translate-x-0.5 group-hover:text-brass-300" aria-hidden="true" />
-          </Link>
+          </div>
+          <div className="mt-6 flex flex-wrap items-center gap-3 text-[13px] font-semibold sm:mt-9 sm:gap-6 sm:text-sm">
+            <Link to={paths.explore} className="flex items-center gap-2 rounded py-1 transition hover:text-jade-200">
+              <BookOpen className="size-[18px] text-jade-300" aria-hidden="true" />
+              Browse directory
+              <ArrowUpRight className="hidden size-3.5 min-[380px]:block" aria-hidden="true" />
+            </Link>
+            <span aria-hidden="true" className="h-4 w-px bg-white/20" />
+            <Link to={paths.marketplace} className="flex items-center gap-2 rounded py-1 transition hover:text-jade-200">
+              <ShoppingBag className="size-[18px] text-jade-300" aria-hidden="true" />
+              Marketplace
+              <ArrowUpRight className="hidden size-3.5 min-[380px]:block" aria-hidden="true" />
+            </Link>
+          </div>
         </div>
-      </Container>
 
-      {/* The map. On wide screens it bleeds off the right edge, behind the text column; on phones it sits under the search. */}
-      <div className="relative z-0 mx-auto h-[min(94vw,430px)] w-full px-2 sm:px-6 lg:absolute lg:bottom-[7.75rem] lg:right-0 lg:top-[4.25rem] lg:mt-0 lg:h-auto lg:w-[58%] lg:px-0">
-        <NigeriaAtlas className="h-full w-full" stats={stats} selectedKey={selectedKey} onSelect={setSelectedKey} />
-      </div>
-
-      <div className="relative z-10 pb-8 pt-3 lg:pointer-events-none lg:absolute lg:inset-x-0 lg:bottom-8 lg:pb-0 lg:pt-0">
-        <Container className="lg:flex lg:justify-end">
+        <div className="relative mx-auto w-full max-w-[40rem] min-w-0 lg:pl-5">
+          <div aria-hidden="true" className="atlas-grid" />
+          <NigeriaAtlas
+            className="h-[min(79vw,30rem)] w-full lg:h-[clamp(25rem,37vw,30rem)]"
+            stats={stats}
+            loaded={loaded}
+            selectedKey={selectedKey}
+            onSelect={setSelectedKey}
+          />
           <StateCard
             selected={selected}
             summary={selected ? summaries.get(selected.key) : undefined}
-            anyListings={summaries.size > 0}
+            loaded={loaded}
             onSelect={setSelectedKey}
-            className="lg:pointer-events-auto lg:max-w-[46rem]"
           />
-        </Container>
-      </div>
+        </div>
+      </Container>
     </section>
   );
 }

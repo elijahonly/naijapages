@@ -150,7 +150,7 @@ export function buildDataset(features: NeFeature[]): NigeriaGeoFile {
 
 /**
  * The logo mark and favicon: Nigeria's real outline (shared state borders cancelled out, then simplified) in a
- * 100-unit-wide box, with a dot at Abuja. Emitted as source so the header can draw it without loading the 47 kB dataset.
+ * 100-unit-wide box. Emitted as source so the header can draw it without loading the 47 kB dataset.
  */
 export function buildOutline(dataset: NigeriaGeoFile): { path: string; viewBox: string; width: number; height: number; capital: [number, number] } {
   const rings: Ring[] = [];
@@ -189,20 +189,32 @@ export const NIGERIA_OUTLINE = {
   viewBox: '${o.viewBox}',
   width: ${o.width},
   height: ${o.height},
-  /** Abuja, where the mark's accent dot sits. */
+  /** Abuja's position within the outline. */
   capital: [${o.capital[0]}, ${o.capital[1]}] as [number, number],
   path: '${o.path}',
 } as const;
 `;
 }
 
-function faviconSvg(o: ReturnType<typeof buildOutline>): string {
-  const scale = 0.62;
+export function faviconSvg(o: ReturnType<typeof buildOutline>): string {
+  const scale = 0.79;
   const w = o.width * scale;
   const h = o.height * scale;
   const tx = (100 - w) / 2;
   const ty = (100 - h) / 2;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="24" fill="#0a1022"/><g transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${scale})"><path d="${o.path}" fill="#f2ecdf"/><circle cx="${o.capital[0]}" cy="${o.capital[1]}" r="5.5" fill="#dcab45"/></g></svg>
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <rect width="100" height="100" rx="22" fill="#071927"/>
+  <defs>
+    <linearGradient id="flag">
+      <stop offset="0%" stop-color="#008751"/>
+      <stop offset="33.333%" stop-color="#008751"/>
+      <stop offset="33.333%" stop-color="#fff"/>
+      <stop offset="66.667%" stop-color="#fff"/>
+      <stop offset="66.667%" stop-color="#008751"/>
+    </linearGradient>
+  </defs>
+  <path transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${scale})" d="${o.path}" fill="url(#flag)"/>
+</svg>
 `;
 }
 

@@ -11,7 +11,7 @@ import { navigate, paths, type RouteName } from '../../lib/router';
 import { Button } from '../ui/Button';
 
 export const PRIMARY_NAV: ReadonlyArray<{ label: string; to: string; routes: RouteName[] }> = [
-  { label: 'Explore', to: paths.explore, routes: ['explore', 'category'] },
+  { label: 'Directory', to: paths.explore, routes: ['explore', 'category'] },
   { label: 'Marketplace', to: paths.marketplace, routes: ['marketplace'] },
   { label: 'Categories', to: '/#categories', routes: [] },
   { label: 'Locations', to: paths.states, routes: ['states', 'state'] },

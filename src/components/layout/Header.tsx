@@ -66,7 +66,7 @@ export function Header() {
       <header
         className={cn(
           'sticky top-0 z-40 transition-[background-color,backdrop-filter,border-color,color] duration-300',
-          tone === 'onHero' ? 'surface-dark border-b border-transparent text-ivory' : 'glass-light border-b border-ink-900/5 text-ink-900 dark:glass dark:border-white/10 dark:text-ivory',
+          tone === 'onHero' ? 'surface-dark border-b border-white/10 bg-ink-950/45 text-white backdrop-blur-xl' : 'glass-light border-b border-ink-900/5 text-ink-900 dark:glass dark:border-white/10 dark:text-ivory',
         )}
       >
         <div className="mx-auto flex h-[4.25rem] w-full max-w-[1240px] items-center gap-4 px-5 sm:px-8 lg:px-10">
@@ -74,7 +74,7 @@ export function Header() {
             <Logo />
           </Link>
 
-          <nav aria-label="Main" className="ml-6 hidden items-center gap-1 lg:flex">
+          <nav aria-label="Main" className="mx-auto hidden items-center gap-1 lg:flex">
             {PRIMARY_NAV.map((item) => {
               const active = item.routes.includes(route.name);
               return (
@@ -96,7 +96,7 @@ export function Header() {
             })}
           </nav>
 
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex items-center gap-2 lg:ml-0">
             {/* The hero carries its own search, so the bar only offers one once it is out of sight. */}
             <button
               type="button"

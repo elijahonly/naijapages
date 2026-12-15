@@ -5,10 +5,28 @@ import raw from '../../data/geo/nigeriaStates.json' with { type: 'json' };
 import type { NigeriaGeoFile } from '../../data/geo/types.ts';
 import { loopArea, loopLength, nationalOutline, rotateLoopTo, simplifyLoop } from './atlasOutline.ts';
 import { intensityFor, maxCount, mixHex } from './atlasPalette.ts';
-import { nearestInDirection } from './atlasNavigation.ts';
+import { atlasDestination, nearestInDirection } from './atlasNavigation.ts';
 import { planAtlas } from './atlasSupport.ts';
+import { parseRoute } from '../../lib/router.ts';
 
 const geo = decodeNigeriaGeo(raw as unknown as NigeriaGeoFile);
+
+describe('atlasDestination', () => {
+  it('opens the matching directory for every boundary, including the FCT and hyphenated keys', () => {
+    assert.equal(geo.states.length, 37);
+    for (const state of geo.states) {
+      const target = atlasDestination(state.key);
+      assert.ok(target, state.key);
+      assert.equal(target.key, state.key);
+      assert.deepEqual(parseRoute(target.href), { name: 'state', key: state.key });
+    }
+  });
+
+  it('does not navigate on a background click or an unknown state', () => {
+    assert.equal(atlasDestination(null), null);
+    assert.equal(atlasDestination('unknown'), null);
+  });
+});
 
 describe('planAtlas', () => {
   const good = { webgl: true, deviceMemory: 8, cores: 8 };
