@@ -136,7 +136,7 @@
 }
 @keyframes atlas-rise {
   from {
-    transform: translateY(15px);
+    transform: translateY(10px);
     opacity: 0.55;
   }
   to {
@@ -287,3 +287,21 @@
 
 [data-paused="true"] .atlas-landmark::after { display: none; }
 [data-paused="true"] :is(.atlas-twinkle, .atlas-rise, .atlas-trace) { animation: none; }
+
+/* Feather the edges as the state fills the map, then restore the full outline on reset. */
+@property --atlas-feather {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+.atlas-surface {
+  --atlas-feather: 0%;
+  mask-image:
+    linear-gradient(to right, transparent, #000 var(--atlas-feather) calc(100% - var(--atlas-feather)), transparent),
+    linear-gradient(to bottom, transparent, #000 var(--atlas-feather) calc(100% - var(--atlas-feather)), transparent);
+  mask-composite: intersect;
+  transition-property: opacity, filter, --atlas-feather;
+}
+[data-zoomed="true"] > .atlas-surface { --atlas-feather: 10%; }
+[data-paused="true"] .atlas-surface,
+[data-paused="true"] .atlas-surface use { transition: none; }

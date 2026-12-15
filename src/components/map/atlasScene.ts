@@ -42,7 +42,7 @@ import type { GeopoliticalZoneCode } from '../../types';
 import { nationalOutline, rotateLoopTo, simplifyLoop } from './atlasOutline';
 import { PALETTE, ZONE_TOP, intensityFor, maxCount } from './atlasPalette';
 import type { AtlasActivation, AtlasQuality, StateStat } from './atlasTypes';
-import { DOUBLE_TAP_MS, type Direction } from './atlasNavigation';
+import { DOUBLE_TAP_MS, stateZoom, zoomProgress, type Direction } from './atlasNavigation';
 
 /*
  * Units: the national width is 1. A state is a slab H thick; hovering lifts it, selecting lifts it further, and states with real
@@ -656,6 +656,7 @@ export class AtlasScene {
   private goal = { theta: 0, phi: DEFAULT_PHI, radius: 2, tx: 0, tz: 0 };
   /** The camera is flying the opening shot (cancelled by any interaction). */
   private cameraIntro: boolean;
+  private flight: { from: AtlasScene['cur']; start: number } | null = null;
   /** Gentle tilt toward the mouse: current (x, y) and goal (gx, gy), in radians. */
   private readonly parallax = { x: 0, y: 0, gx: 0, gy: 0 };
 
@@ -1009,7 +1010,7 @@ export class AtlasScene {
     this.applyViewOffset();
     this.fitRadius = this.computeFit(DEFAULT_PHI);
     this.introRadius = this.posterRadius();
-    if (this.entering) this.frameSelection();
+    if (this.selectedKey) this.frameSelection();
     else this.goal.radius = this.fitRadius;
     this.cur.radius = this.reducedMotion || !this.firstFrameSeen ? this.goal.radius : this.cur.radius;
     this.updateLightScale();
@@ -1041,18 +1042,13 @@ export class AtlasScene {
 
   setSelected(key: string | null, entering = false): void {
     if (key === this.selectedKey && entering === this.entering) return;
-    const wasEntering = this.entering;
     this.entering = entering;
     this.selectedKey = key && this.entries.has(key) ? key : null;
-    // A preview raises the state in place. Moving the camera here would put the second tap on a neighbour.
-    if (entering || wasEntering) {
-      this.cancelCameraIntro();
-      this.frameSelection();
-    }
+    this.cancelCameraIntro();
+    this.frameSelection();
     if (this.selectedKey && !entering && !this.reducedMotion) {
       const now = performance.now();
-      this.spawnRipple(this.selectedKey, now, { colour: this.brassColour, size: 0.075, strength: 1.15, life: 1.6, ambient: false });
-      this.spawnRipple(this.selectedKey, now + 420, { colour: this.brassColour, size: 0.055, strength: 0.8, life: 1.5, ambient: false });
+      this.spawnRipple(this.selectedKey, now, { colour: this.brassColour, size: 0.056, strength: 0.85, life: 1.15, ambient: false });
     }
     this.invalidate();
   }
@@ -1065,7 +1061,8 @@ export class AtlasScene {
 
   zoomBy(factor: number): void {
     this.cancelCameraIntro();
-    this.goal.radius = MathUtils.clamp(this.goal.radius * factor, this.fitRadius * 0.28, this.fitRadius * 1.25);
+    const minimum = this.fitRadius * (this.selectedKey ? 0.16 : 0.28);
+    this.goal.radius = MathUtils.clamp(this.goal.radius * factor, minimum, this.fitRadius * 1.25);
     this.markUser();
     this.invalidate();
   }
@@ -1089,6 +1086,8 @@ export class AtlasScene {
   resetView(): void {
     this.markUser();
     this.cancelCameraIntro();
+    this.selectedKey = null;
+    this.entering = false;
     // Return via the shorter arc even after several full turns of a state.
     this.goal.theta = Math.round(this.cur.theta / (2 * Math.PI)) * 2 * Math.PI;
     this.goal.phi = DEFAULT_PHI;
@@ -1112,6 +1111,7 @@ export class AtlasScene {
     this.reducedMotion = reduced;
     this.holdUntil = 0;
     if (reduced) {
+      this.flight = null;
       this.finishIntro(performance.now());
       this.cancelCameraIntro();
       Object.assign(this.cur, this.goal);
@@ -1165,14 +1165,6 @@ export class AtlasScene {
     this.camera.updateProjectionMatrix();
   }
 
-  /** Camera distance at which a box of the given world size (plus margin) fits the viewport. */
-  private fitFor(w: number, d: number, phi: number, margin: number): number {
-    const tanV = Math.tan(MathUtils.degToRad(FOV) / 2);
-    const needW = (w / 2) * (1 + margin);
-    const needH = ((d * Math.cos(phi) + 0.06) / 2) * (1 + margin);
-    return Math.max(needW / (tanV * this.camera.aspect), needH / tanV);
-  }
-
   /** Project the eight corners onto the camera axes. Each needs its own clearance because the near
    * edge appears larger in perspective. This also fits long coastlines turned through 90 degrees. */
   private computeFit(phi: number, theta = 0): number {
@@ -1212,18 +1204,21 @@ export class AtlasScene {
   private frameSelection(): void {
     const e = this.selectedKey ? this.entries.get(this.selectedKey) : null;
     if (e) {
+      this.goal.theta = 0;
+      this.goal.phi = this.entering ? 0.38 : 0.54;
+      // Aim at the raised face, not the ground below it.
+      const height = H + selectLift(e.w, e.d) + e.intensity * DATA_LIFT;
       this.goal.tx = e.cx;
-      this.goal.tz = e.cz;
-      this.goal.theta = MathUtils.clamp(this.goal.theta, -0.25, 0.25);
-      this.goal.phi = Math.min(this.goal.phi, 0.68);
-      const fit = this.fitFor(Math.max(e.w, 0.17), Math.max(e.d, 0.17), this.goal.phi, 1.15);
-      this.goal.radius = MathUtils.clamp(fit, this.fitRadius * 0.3, this.fitRadius);
+      this.goal.tz = e.cz - height * Math.tan(this.goal.phi);
+      this.goal.radius = this.fitRadius / stateZoom(e.state, this.entering);
     } else {
       this.goal.tx = 0;
       this.goal.tz = 0;
+      this.goal.phi = DEFAULT_PHI;
       this.goal.radius = this.fitRadius;
     }
-    if (this.reducedMotion) Object.assign(this.cur, this.goal);
+    this.flight = this.reducedMotion || !this.firstFrameSeen ? null : { from: { ...this.cur }, start: performance.now() };
+    if (!this.flight) Object.assign(this.cur, this.goal);
   }
 
   /** Hands the camera back to the visitor: it eases from wherever the opening shot had got to. */
@@ -1232,6 +1227,7 @@ export class AtlasScene {
   }
 
   private markUser(): void {
+    this.flight = null;
     this.holdUntil = 0;
     this.userTouchedAt = performance.now();
   }
@@ -1325,7 +1321,7 @@ export class AtlasScene {
     this.canvas.style.cursor = this.hoverKey ? 'pointer' : 'grab';
     if (!p.moved && Math.hypot(e.clientX - p.x0, e.clientY - p.y0) <= 6) {
       const key = this.pick(e.clientX, e.clientY, p.type === 'touch');
-      if (key) this.holdUntil = performance.now() + DOUBLE_TAP_MS;
+      if (key && this.detail) this.holdUntil = performance.now() + DOUBLE_TAP_MS;
       this.opts.onActivate(key, e);
     }
   };
@@ -1473,8 +1469,8 @@ export class AtlasScene {
       const rise = this.riseOf(e, t);
       e.introOffset = this.introDone ? 0 : INTRO_START_LIFT * (1 - easeOutBack(rise));
       e.lift.value = e.liftNow + e.introOffset;
-      // Pick against the resting surface. A moving hover/preview must not shift a border between taps.
-      for (const mesh of e.pick) mesh.position.y = H + (this.detail ? e.lift.value : e.intensity * DATA_LIFT + e.introOffset);
+      // The selected face is a real target in the close-up. Hover alone must not move a boundary.
+      for (const mesh of e.pick) mesh.position.y = H + (this.detail || selected ? e.lift.value : e.intensity * DATA_LIFT + e.introOffset);
 
       // Colour: zone tint, a jade tint for real listings, dimmed when something else is selected, brass when active.
       const c = this.tmpColour.copy(e.base).lerp(this.listedColour, e.intensity * 0.7);
@@ -1494,7 +1490,7 @@ export class AtlasScene {
       e.material.emissive.copy(e.colour).multiplyScalar(e.glow).add(this.tmpColour2.copy(this.flashColour).multiplyScalar(landing * 0.05));
 
       // The glowing outline: hover, selection, and the landing ping.
-      const targetEdge = selected ? 1 : hovered ? 0.62 : this.detail ? 0.24 : 0;
+      const targetEdge = selected ? 0.58 : hovered ? 0.62 : this.detail ? 0.24 : 0;
       e.edge = damp(e.edge, targetEdge, 12 * rate, dt);
       if (Math.abs(e.edge - targetEdge) > 0.003) moving = true;
       else e.edge = targetEdge;
@@ -1521,8 +1517,16 @@ export class AtlasScene {
       c.tz = g.tz;
       if (k >= 1 && this.firstFrameSeen) this.cameraIntro = false;
       moving = true;
+    } else if (this.flight) {
+      const { start, from } = this.flight;
+      const k = zoomProgress(now - start, this.entering, from.radius, g.radius);
+      for (const key of ['theta', 'phi', 'radius', 'tx', 'tz'] as const) {
+        c[key] = MathUtils.lerp(from[key], g[key], k);
+      }
+      if (k >= 1) this.flight = null;
+      else moving = true;
     } else {
-      const cameraRate = (this.entering ? 7.5 : 6.5) * rate;
+      const cameraRate = 6.5 * rate;
       for (const key of ['theta', 'phi', 'radius', 'tx', 'tz'] as const) {
         const next = damp(c[key], g[key], cameraRate, dt);
         const eps = key === 'radius' ? 0.0004 : 0.0003;
@@ -1615,7 +1619,8 @@ export class AtlasScene {
       let s = LIGHT_SIZE * (e.key === 'fct' ? 1.35 : 1);
       if (selected) s *= 1.75 + (twinkle ? 0.12 * Math.sin(seconds * 4) : 0);
       else if (hovered) s *= 1.35;
-      size.setX(i, s);
+      // A close-up should expose geography without enlarging the city lights over it.
+      size.setX(i, s * Math.min(1, Math.sqrt(this.cur.radius / this.fitRadius)));
     }
     pos.needsUpdate = col.needsUpdate = alpha.needsUpdate = size.needsUpdate = true;
   }
@@ -1711,7 +1716,7 @@ export class AtlasScene {
     const theta = c.theta + sway + this.parallax.x;
     const phi = clamp(c.phi + breathe + this.parallax.y, 0.05, MAX_PHI);
     const sinPhi = Math.sin(phi);
-    // Keep the hit surface still during a possible double-tap, even partway through the idle orbit.
+    // The single-state directory holds its orbit still between taps to jump to listings.
     if (now >= this.holdUntil || this.entering) {
       // Preserve manual zoom while fitting the rotated state. Ignore tiny idle movements to keep the scale steady.
       const fit = this.detail && !this.cameraIntro ? Math.max(this.fitRadius, this.computeFit(c.phi, c.theta)) : this.fitRadius;

@@ -52,18 +52,38 @@ export const ARROW_DIRECTIONS: Record<string, Direction> = {
 };
 
 export const DOUBLE_TAP_MS = 500;
+export const FOCUS_MS = 620;
+export const OPEN_MS = 340;
+
+/** Keep some neighbours visible during preview. A second activation takes the camera closer. */
+export function stateZoom(state: GeoState, entering: boolean): number {
+  const [west, south, east, north] = state.bbox;
+  const span = Math.max(east - west, north - south);
+  const preview = Math.max(1.8, Math.min(3.6, 0.46 / span));
+  return entering ? preview * 1.35 : preview;
+}
+
+/** Ease magnification, the inverse of a viewBox width or camera distance. This keeps the
+ * apparent speed consistent on deep zooms, including when reversing a move halfway through. */
+export function zoomProgress(elapsed: number, entering: boolean, from: number, to: number): number {
+  const t = Math.max(0, Math.min(1, elapsed / (entering ? OPEN_MS : FOCUS_MS)));
+  const eased = t * t * (3 - 2 * t);
+  return eased * from / ((1 - eased) * to + eased * from);
+}
 
 export interface AtlasTap {
-  key: string;
+  key: string | null;
   timeStamp: number;
   clientX: number;
   clientY: number;
 }
 
-/** Two physical taps must land together on the same state. A picker preview never counts as a tap. */
-export function isDoubleTap(previous: AtlasTap | null, next: AtlasTap): boolean {
-  if (!previous || previous.key !== next.key) return false;
+/** A zoom can move a different boundary under a stationary finger. Only allow a changed hit
+ * in a small area around the first contact, and only when the original target has moved. */
+export function isDoubleTap(previous: AtlasTap | null, next: AtlasTap, targetMoved = false): boolean {
+  if (!previous?.key) return false;
   const elapsed = next.timeStamp - previous.timeStamp;
-  return elapsed >= 0 && elapsed <= DOUBLE_TAP_MS &&
-    Math.hypot(next.clientX - previous.clientX, next.clientY - previous.clientY) <= 32;
+  if (elapsed < 0 || elapsed > DOUBLE_TAP_MS) return false;
+  const distance = Math.hypot(next.clientX - previous.clientX, next.clientY - previous.clientY);
+  return previous.key === next.key ? distance <= 32 : targetMoved && distance <= 12;
 }

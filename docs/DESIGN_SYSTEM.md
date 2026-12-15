@@ -62,9 +62,10 @@ panels), `skeleton` (shimmer).
 * The 3D map starts overhead and settles into a tilted view in about two seconds. States rise outward from
   Abuja as light traces the border from Lagos. Listing counts control the brightness and height of each state.
 * An idle light trail connects Lagos, Abuja, Kano and Port Harcourt. Hover or keyboard focus lifts a
-  state and shows its listing count. A first tap previews the state, scopes search and holds the camera
-  steady. A double-tap or double-click on the state or city label zooms into its directory. Enter and the
-  **Open directory** link give visitors a single-action alternative.
+  state and shows its listing count. A click or tap centres and enlarges the state over 620 ms, and
+  limits the homepage search to that state. Both renderers use the same easing and framing.
+* A double-click or double-tap moves closer over 340 ms and opens the directory. Browsers with View
+  Transitions also crossfade into the state page. Enter and **Open directory** remain available.
 * Each state and the FCT use the same renderer in their directory header. The map keeps the state's
   proportions and its capital pin follows the surface through a full turn. Double-tap or press Enter to
   jump to listings. The SVG fallback keeps these navigation gestures.
