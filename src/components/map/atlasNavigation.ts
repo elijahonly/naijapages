@@ -50,3 +50,20 @@ export const ARROW_DIRECTIONS: Record<string, Direction> = {
   ArrowLeft: 'left',
   ArrowRight: 'right',
 };
+
+export const DOUBLE_TAP_MS = 500;
+
+export interface AtlasTap {
+  key: string;
+  timeStamp: number;
+  clientX: number;
+  clientY: number;
+}
+
+/** Two physical taps must land together on the same state. A picker preview never counts as a tap. */
+export function isDoubleTap(previous: AtlasTap | null, next: AtlasTap): boolean {
+  if (!previous || previous.key !== next.key) return false;
+  const elapsed = next.timeStamp - previous.timeStamp;
+  return elapsed >= 0 && elapsed <= DOUBLE_TAP_MS &&
+    Math.hypot(next.clientX - previous.clientX, next.clientY - previous.clientY) <= 32;
+}

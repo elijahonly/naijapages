@@ -163,7 +163,8 @@
 .home-hero {
   background: radial-gradient(ellipse 55% 90% at 73% 47%, #11403e 0%, #092430 54%, transparent 100%), #071523;
 }
-.home-hero h1 {
+.home-hero h1,
+.state-hero h1 {
   font-variation-settings: 'opsz' 88;
   font-weight: 470;
   line-height: 1.035;
@@ -219,6 +220,10 @@
 }
 .atlas-landmark > a {
   pointer-events: auto;
+  touch-action: manipulation;
+}
+.atlas-landmark > a,
+.atlas-landmark > .capital-name {
   position: absolute;
   bottom: 13px;
   left: 0;
@@ -232,6 +237,17 @@
   background: rgb(4 30 35 / 90%);
   box-shadow: 0 2px 8px rgb(0 0 0 / 16%), 0 0 0 1px rgb(255 255 255 / 20%);
 }
+.atlas-landmark > .capital-name {
+  transform: translateX(calc(-50% + var(--label-shift, 0px)));
+  padding: 0.35rem 0.72rem;
+  font-size: 0.875rem;
+  color: #ffedc8;
+}
+.atlas-capital[data-below="true"] > .capital-name {
+  top: 13px;
+  bottom: auto;
+}
+.atlas-landmark[data-selected="true"] > a,
 .atlas-landmark > a:hover,
 .atlas-landmark > a:focus-visible {
   background: #ffe2a3;
@@ -268,3 +284,6 @@
 @media (prefers-reduced-motion: reduce) {
   .atlas-landmark::after { display: none; }
 }
+
+[data-paused="true"] .atlas-landmark::after { display: none; }
+[data-paused="true"] :is(.atlas-twinkle, .atlas-rise, .atlas-trace) { animation: none; }

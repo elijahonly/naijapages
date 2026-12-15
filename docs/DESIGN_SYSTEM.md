@@ -61,12 +61,15 @@ panels), `skeleton` (shimmer).
 
 * The 3D map starts overhead and settles into a tilted view in about two seconds. States rise outward from
   Abuja as light traces the border from Lagos. Listing counts control the brightness and height of each state.
-* The camera eases out of its idle motion while the visitor aims at a state. Hover or keyboard focus lifts
-  a state and reveals its listing count. Activating a state briefly zooms in before opening its directory.
-* Lagos, Abuja, Kano and Port Harcourt link to their state directories. Their labels follow the map through
-  rotation and zoom. The SVG fallback uses the same links and a border trace.
-* Reduced motion skips the opening, idle effects and navigation delay. The low-power 3D profile omits the
-  continuous camera movement and ripples.
+* An idle light trail connects Lagos, Abuja, Kano and Port Harcourt. Hover or keyboard focus lifts a
+  state and shows its listing count. A first tap previews the state, scopes search and holds the camera
+  steady. A double-tap or double-click on the state or city label zooms into its directory. Enter and the
+  **Open directory** link give visitors a single-action alternative.
+* Each state and the FCT use the same renderer in their directory header. The map keeps the state's
+  proportions and its capital pin follows the surface through a full turn. Double-tap or press Enter to
+  jump to listings. The SVG fallback keeps these navigation gestures.
+* Pause or reduced motion skips the opening, idle effects and navigation delay. The low-power 3D profile
+  omits continuous camera movement, city trails and ambient ripples.
 
 ## Dark mode
 

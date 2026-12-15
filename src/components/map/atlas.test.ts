@@ -5,7 +5,7 @@ import raw from '../../data/geo/nigeriaStates.json' with { type: 'json' };
 import type { NigeriaGeoFile } from '../../data/geo/types.ts';
 import { loopArea, loopLength, nationalOutline, rotateLoopTo, simplifyLoop } from './atlasOutline.ts';
 import { intensityFor, maxCount, mixHex } from './atlasPalette.ts';
-import { atlasDestination, nearestInDirection } from './atlasNavigation.ts';
+import { atlasDestination, isDoubleTap, nearestInDirection } from './atlasNavigation.ts';
 import { planAtlas } from './atlasSupport.ts';
 import { parseRoute } from '../../lib/router.ts';
 
@@ -25,6 +25,23 @@ describe('atlasDestination', () => {
   it('does not navigate on a background click or an unknown state', () => {
     assert.equal(atlasDestination(null), null);
     assert.equal(atlasDestination('unknown'), null);
+  });
+});
+
+describe('map double-tap', () => {
+  const first = { key: 'lagos', clientX: 230, clientY: 165, timeStamp: 1100 };
+
+  it('previews on the first tap and accepts small finger movement on the next', () => {
+    assert.equal(isDoubleTap(null, first), false);
+    assert.ok(isDoubleTap(first, { ...first, timeStamp: 1340, clientX: 243, clientY: 157 }));
+    assert.ok(isDoubleTap(first, { ...first, timeStamp: 1600, clientX: 262 }));
+  });
+
+  it('rejects a different state, distant second tap, stale tap or reversed event order', () => {
+    assert.equal(isDoubleTap(first, { ...first, key: 'ogun', timeStamp: 1190 }), false);
+    assert.equal(isDoubleTap(first, { ...first, clientX: 254, clientY: 189 }), false);
+    assert.equal(isDoubleTap(first, { ...first, timeStamp: 1601 }), false);
+    assert.equal(isDoubleTap(first, { ...first, timeStamp: 990 }), false);
   });
 });
 

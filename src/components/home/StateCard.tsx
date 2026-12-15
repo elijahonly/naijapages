@@ -19,11 +19,12 @@ export function StateCard({ selected, summary, loaded, onSelect }: StateCardProp
   const count = summary?.count ?? 0;
 
   return (
-    <div className="relative mt-3 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-[13px] text-white/80 sm:text-sm">
+    <div className="relative mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-2 text-[13px] text-white/80 xl:text-sm">
       {!selected && (
         <p className="flex items-center gap-2">
           <MousePointerClick className="size-4 text-jade-300" aria-hidden="true" />
-          Select a state to open its directory
+          <span className="pointer-coarse:hidden">Double-click a state to open its directory</span>
+          <span className="hidden pointer-coarse:inline">Double-tap a state to open its directory</span>
         </p>
       )}
       <label className="relative">

@@ -5,7 +5,7 @@ import { FilterBar, type ResultsLayout } from '../components/explore/FilterBar';
 import { Pagination } from '../components/Pagination';
 import { SearchBox } from '../components/search/SearchBox';
 import { SplitMapView } from '../components/SplitMapView';
-import { StateSilhouette } from '../components/map/StateSilhouette';
+import { NigeriaAtlas } from '../components/map/NigeriaAtlas';
 import { Breadcrumbs } from '../components/ui/Breadcrumbs';
 import { Button } from '../components/ui/Button';
 import { Container } from '../components/ui/Container';
@@ -22,7 +22,7 @@ import { getStateByKey, resolveState } from '../lib/places';
 import { navigate, paths, replaceQuery, useQueryParams, useRoute } from '../lib/router';
 import { type DirectoryCategory, resolveCategory } from '../lib/search';
 import { breadcrumbJsonLd, collectionJsonLd, useSeo } from '../lib/seo';
-import { summariseByState } from '../lib/stateStats';
+import { summariseByState, toMapStats, type StateSummary } from '../lib/stateStats';
 import { filterAndSortBusinesses } from '../services/directory';
 import type { StateInfo } from '../types';
 import { NotFoundPage } from './NotFoundPage';
@@ -97,7 +97,9 @@ function ExploreView({ stateInfo, categoryInfo }: { stateInfo?: StateInfo; categ
   );
 
   // ---- Page identity ---------------------------------------------------------------------------------------------
-  const summary = stateInfo ? summariseByState(businesses).get(stateInfo.key) : undefined;
+  const summaries = useMemo(() => stateInfo ? summariseByState(businesses) : new Map<string, StateSummary>(), [businesses, stateInfo]);
+  const stats = useMemo(() => toMapStats(summaries), [summaries]);
+  const summary = stateInfo ? summaries.get(stateInfo.key) : undefined;
   const extraParams = [...params.keys()].some((k) => k !== 'b' && k !== 'atlas');
   const heading = stateInfo ? `Businesses in ${stateLabel(stateInfo)}` : categoryInfo ? categoryInfo.label : 'Explore businesses';
   const seoPath = stateInfo ? paths.state(stateInfo.key) : categoryInfo ? paths.category(categoryInfo.key) : paths.explore;
@@ -143,17 +145,18 @@ function ExploreView({ stateInfo, categoryInfo }: { stateInfo?: StateInfo; categ
 
   return (
     <>
-      <PageBand>
+      <PageBand innerClassName={stateInfo ? 'state-hero pb-9 sm:pb-10' : undefined}>
+        {stateInfo && <div aria-hidden="true" className="home-hero absolute inset-0 -z-10" />}
         <Breadcrumbs trail={trail} className="text-ivory/65 [&_a:hover]:text-ivory" />
-        <div className="mt-6 grid grid-cols-1 gap-8 lg:grid-cols-[1fr_auto] lg:items-end">
-          <div className="max-w-2xl">
-            {stateInfo && <p className="mb-2 text-sm font-medium text-ink-300">{ZONES[stateInfo.zone].name} region</p>}
+        <div className={stateInfo ? 'mt-4 grid items-center gap-5 lg:grid-cols-[1.25fr_1fr] lg:gap-10' : 'mt-6'}>
+          <div className="relative z-10 min-w-0 max-w-2xl">
+            {stateInfo && <p className="mb-2 text-xs font-bold uppercase tracking-[0.16em] text-jade-300">{ZONES[stateInfo.zone].name} region</p>}
             <h1 className="type-display text-[clamp(2.4rem,5.4vw,4.5rem)]">{heading}</h1>
             <p className="mt-4 text-base text-ivory/70 sm:text-[17px]">
               {stateInfo && (
                 <>
                   Capital: <span className="text-ivory/90">{stateInfo.capital}</span>.{' '}
-                  {summary ? `${summary.count} ${summary.count === 1 ? 'business' : 'businesses'} listed${summary.verified ? `, ${summary.verified} verified` : ''}.` : ready ? 'No businesses are listed here yet.' : ''}
+                  {summary ? `${summary.count.toLocaleString('en-NG')} ${summary.count === 1 ? 'business' : 'businesses'} listed${summary.verified ? `, ${summary.verified.toLocaleString('en-NG')} verified` : ''}.` : ready ? 'No businesses are listed here yet.' : ''}
                 </>
               )}
               {categoryInfo && 'Businesses in this category, across every state.'}
@@ -161,7 +164,8 @@ function ExploreView({ stateInfo, categoryInfo }: { stateInfo?: StateInfo; categ
             </p>
             <SearchBox
               key={`${filters.q}|${stateInfo?.key ?? ''}`}
-              variant="hero"
+              variant={stateInfo ? 'home' : 'hero'}
+              placeholder={stateInfo ? 'Search' : undefined}
               inputId="explore-search"
               initialValue={filters.q}
               scope={stateInfo ?? null}
@@ -169,7 +173,17 @@ function ExploreView({ stateInfo, categoryInfo }: { stateInfo?: StateInfo; categ
               className="mt-7"
             />
           </div>
-          {stateInfo && <StateSilhouette stateKey={stateInfo.key} className="hidden h-60 w-auto max-w-[22rem] lg:block" />}
+          {stateInfo && (
+            <div className="relative mx-auto w-full min-w-0 max-w-xl">
+              <div aria-hidden="true" className="atlas-grid" />
+              <NigeriaAtlas
+                stateInfo={stateInfo}
+                stats={stats}
+                loaded={ready}
+                className="h-[clamp(14rem,64vw,19rem)] w-full lg:h-[clamp(18rem,25vw,22rem)]"
+              />
+            </div>
+          )}
         </div>
       </PageBand>
 
@@ -185,7 +199,7 @@ function ExploreView({ stateInfo, categoryInfo }: { stateInfo?: StateInfo; categ
         onLayoutChange={setLayout}
       />
 
-      <Container as="section" id="results" aria-label="Results" className="scroll-mt-40 py-8 sm:py-10">
+      <Container as="section" id="results" tabIndex={-1} aria-label="Results" className="scroll-mt-40 py-8 sm:py-10">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
           <h2 aria-live="polite" className="text-lg font-semibold text-ink-900 dark:text-white">
             {loading ? 'Loading businesses' : `${filtered.length} ${filtered.length === 1 ? 'business' : 'businesses'}`}

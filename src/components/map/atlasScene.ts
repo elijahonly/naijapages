@@ -41,19 +41,21 @@ import { projectLonLat, type GeoState, type NigeriaGeo } from '../../data/geo/ni
 import type { GeopoliticalZoneCode } from '../../types';
 import { nationalOutline, rotateLoopTo, simplifyLoop } from './atlasOutline';
 import { PALETTE, ZONE_TOP, intensityFor, maxCount } from './atlasPalette';
-import type { AtlasQuality, StateStat } from './atlasTypes';
+import type { AtlasActivation, AtlasQuality, StateStat } from './atlasTypes';
+import { DOUBLE_TAP_MS, type Direction } from './atlasNavigation';
 
 /*
  * Units: the national width is 1. A state is a slab H thick; hovering lifts it, selecting lifts it further, and states with real
  * listings sit slightly higher than empty ones. Elevation is done in the vertex shader, so walls stretch and one shader program is
  * shared by every state.
  */
-const H = 0.034;
+const H = 0.046;
 const SELECT_LIFT = 0.03; // upper bound; smaller states rise less so a tall wall never hides their shape
 const DATA_LIFT = 0.012;
+const DETAIL_LIFT = 0.022;
 const GROOVE = 0.0026;
 const MAP_MARGIN = 0.015;
-const SHADOW_DEPTH = 0.022;
+const SHADOW_DEPTH = 0.032;
 
 /*
  * The opening shot, in seconds from the moment the 3D layer has faded in over the flat poster. The camera starts overhead,
@@ -70,14 +72,14 @@ const INTRO_TRACE = 1.75;
 /** States start flat, their tops just above the base (as on the poster), then extrude. */
 const INTRO_START_LIFT = 0.001 - H;
 const START_PHI = 0.1;
-const START_SPIN = -0.11;
+const START_SPIN = -0.16;
 
 /* Life after the intro (never under reduced motion or on the low-power profile). */
 const COMET_LOOP = 15; // seconds for the spark to run once round the border
 const RIPPLE_GAP: [number, number] = [1.2, 2.5];
 const PARALLAX_THETA = 0.055;
 const PARALLAX_PHI = 0.028;
-const SWAY = 0.04;
+const SWAY = 0.06;
 
 /* Glows, in map units. */
 const BORDER_GLOW = 0.019; // halo spilling onto the base outside the national border
@@ -91,7 +93,7 @@ const SPRING_C = 2 * 0.62 * Math.sqrt(SPRING_K);
 
 const MIN_PHI = 0.42;
 const MAX_PHI = 1.22;
-const DEFAULT_PHI = 0.57;
+const DEFAULT_PHI = 0.64;
 const MAX_THETA = 0.62;
 const FOV = 27;
 
@@ -119,7 +121,7 @@ export interface AtlasSceneOptions {
   adaptive: boolean;
   zoneOf: (key: string) => GeopoliticalZoneCode | undefined;
   onHover: (key: string | null) => void;
-  onActivate: (key: string | null) => void;
+  onActivate: AtlasActivation;
   /** Called after every rendered frame (labels reposition themselves here). */
   onRendered: () => void;
   onContextLost: () => void;
@@ -219,10 +221,13 @@ function buildBody(rings: Float32Array[]): BufferGeometry {
     const t = pos.getY(i) / H;
     top[i] = t > 0.5 ? 1 : 0;
     // A soft north-west light across the whole country, with darker sides for depth.
-    const shade = t > 0.5 && normals.getY(i) > 0.5
-      ? 0.68 - 0.26 * pos.getX(i) - 0.4 * pos.getZ(i)
-      : 0.1 + 0.32 * t;
-    col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = shade;
+    const surface = t > 0.5 && normals.getY(i) > 0.5;
+    const shade = surface
+      ? 0.7 - 0.42 * pos.getX(i) - 0.48 * pos.getZ(i)
+      : 0.055 + 0.45 * t;
+    col[i * 3] = shade;
+    col[i * 3 + 1] = shade;
+    col[i * 3 + 2] = surface ? shade : shade + 0.16;
   }
   g.setAttribute('aTop', new Float32BufferAttribute(top, 1));
   g.setAttribute('color', new Float32BufferAttribute(col, 3));
@@ -438,26 +443,71 @@ function borderMaterial(curtain: boolean): ShaderMaterial {
   });
 }
 
+/** One reusable arc connects the four labelled cities in turn. Bend the tube and animate a short
+ * light trail on the GPU, keeping both ends attached to the raised surfaces as the camera turns. */
+const CITY_TOUR = ['lagos', 'fct', 'kano', 'rivers'];
+
+function cityArc() {
+  const geometry = new CylinderGeometry(1, 1, 1, 6, 48, true);
+  const material = new ShaderMaterial({
+    ...GLOW,
+    uniforms: { uFrom: { value: new Vector3() }, uTo: { value: new Vector3() }, uPhase: { value: 0 } },
+    vertexShader: /* glsl */ `
+      uniform vec3 uFrom, uTo;
+      uniform float uPhase;
+      varying float vT;
+      void main() {
+        float t = uv.y;
+        vT = t;
+        float height = 0.34 * length(uTo.xz - uFrom.xz);
+        vec3 p = mix(uFrom, uTo, t);
+        p.y += 4.0 * height * t * (1.0 - t);
+        vec3 along = normalize(uTo - uFrom + vec3(0., 4.0 * height * (1.0 - 2.0 * t), 0.));
+        vec3 side = normalize(cross(along, vec3(0., 1., 0.)));
+        float head = 1.0 - smoothstep(0.0, 0.022, abs(t - uPhase));
+        p += (0.0016 + head * 0.004) * (position.x * side + position.z * cross(side, along));
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform float uPhase;
+      varying float vT;
+      void main() {
+        float d = uPhase - vT;
+        float tail = smoothstep(-0.014, 0., d) * (1.0 - smoothstep(0., 0.62, d));
+        float head = 1.0 - smoothstep(0., 0.042, abs(d));
+        gl_FragColor = vec4(mix(vec3(0.30, 1., 0.81), vec3(1., 0.78, 0.35), head), 0.32 * tail + 0.55 * head);
+        #include <colorspace_fragment>
+      }`,
+  });
+  const arc = new Mesh(geometry, material);
+  arc.frustumCulled = false;
+  arc.visible = false;
+  return arc;
+}
+
 function edgeMaterial(lift: { value: number }): ShaderMaterial {
   return new ShaderMaterial({
     ...GLOW,
-    uniforms: { uLift: lift, uColor: { value: new Color(PALETTE.edge) }, uIntensity: { value: 0 } },
+    uniforms: { uLift: lift, uColor: { value: new Color(PALETTE.edge) }, uIntensity: { value: 0 }, uSpark: { value: -1 } },
     vertexShader: /* glsl */ `
       uniform float uLift;
-      attribute float aSide;
-      varying float vSide;
+      attribute float aSide, aDist;
+      varying float vSide, vDist;
       void main() {
         vSide = aSide;
+        vDist = aDist;
         vec3 p = position;
         p.y += uLift;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }`,
     fragmentShader: /* glsl */ `
       uniform vec3 uColor;
-      uniform float uIntensity;
-      varying float vSide;
+      uniform float uIntensity, uSpark;
+      varying float vSide, vDist;
       void main() {
-        float a = exp(-vSide * vSide * 4.5) * uIntensity;
+        float d = abs(fract(vDist - uSpark + 0.5) - 0.5);
+        float spark = uSpark < 0.0 ? 0.0 : 1.0 - smoothstep(0.0, 0.044, d);
+        float a = exp(-vSide * vSide * 4.5) * (uIntensity + spark);
         gl_FragColor = vec4(uColor, a);
         #include <colorspace_fragment>
       }`,
@@ -585,6 +635,7 @@ export class AtlasScene {
   private readonly borders: Array<Mesh<BufferGeometry, ShaderMaterial>> = [];
   private lights!: Points<BufferGeometry, ShaderMaterial>;
   private readonly ripples: Ripple[] = [];
+  private arc?: ReturnType<typeof cityArc>;
   private beamGeometry: CylinderGeometry | null = null;
 
   private width = 1;
@@ -594,6 +645,8 @@ export class AtlasScene {
   /** Camera distance for the overhead opening frame. */
   private introRadius = 2;
 
+  private readonly detail: boolean;
+  private entering = false;
   private selectedKey: string | null = null;
   private hoverKey: string | null = null;
   private externalFocus: string | null = null;
@@ -608,6 +661,7 @@ export class AtlasScene {
 
   private pointer: { id: number; x0: number; y0: number; x: number; y: number; moved: boolean; type: string } | null = null;
   private userTouchedAt = -1e9;
+  private holdUntil = 0;
 
   private raf = 0;
   private active = true;
@@ -630,6 +684,7 @@ export class AtlasScene {
 
   constructor(opts: AtlasSceneOptions) {
     this.opts = opts;
+    this.detail = opts.geo.states.length === 1;
     this.canvas = opts.canvas;
     this.quality = opts.quality;
     this.profile = PROFILES[opts.quality];
@@ -662,9 +717,14 @@ export class AtlasScene {
     this.buildBorder();
     this.buildLights();
     this.buildRipples(6);
+    if (!this.detail && this.profile.ripples) {
+      this.arc = cityArc();
+      this.world.add(this.arc);
+      this.disposables.push(this.arc.geometry, this.arc.material);
+    }
     this.particles = this.profile.particles > 0 && !this.reducedMotion ? this.buildParticles(this.profile.particles) : null;
 
-    this.canvas.style.touchAction = 'pan-y';
+    this.canvas.style.touchAction = 'pan-y pinch-zoom';
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
     this.canvas.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('pointerup', this.onPointerUp);
@@ -734,7 +794,7 @@ export class AtlasScene {
 
       const lonLat = STATE_CAPITALS[state.key];
       const capital: [number, number] = lonLat ? projectLonLat(this.opts.geo.meta, lonLat[1], lonLat[0]) : [state.anchor[0], state.anchor[1]];
-      const introDelay = Math.hypot(state.centroid[0] - ox, state.centroid[1] - oy) * INTRO_SPREAD;
+      const introDelay = this.detail ? 0 : Math.hypot(state.centroid[0] - ox, state.centroid[1] - oy) * INTRO_SPREAD;
       lastLanding = Math.max(lastLanding, introDelay);
 
       const [minX, minY, maxX, maxY] = state.bbox;
@@ -949,7 +1009,7 @@ export class AtlasScene {
     this.applyViewOffset();
     this.fitRadius = this.computeFit(DEFAULT_PHI);
     this.introRadius = this.posterRadius();
-    if (this.selectedKey) this.frameSelection();
+    if (this.entering) this.frameSelection();
     else this.goal.radius = this.fitRadius;
     this.cur.radius = this.reducedMotion || !this.firstFrameSeen ? this.goal.radius : this.cur.radius;
     this.updateLightScale();
@@ -979,12 +1039,17 @@ export class AtlasScene {
     this.invalidate();
   }
 
-  setSelected(key: string | null): void {
-    if (key === this.selectedKey) return;
+  setSelected(key: string | null, entering = false): void {
+    if (key === this.selectedKey && entering === this.entering) return;
+    const wasEntering = this.entering;
+    this.entering = entering;
     this.selectedKey = key && this.entries.has(key) ? key : null;
-    this.cancelCameraIntro();
-    this.frameSelection();
-    if (this.selectedKey && !this.reducedMotion) {
+    // A preview raises the state in place. Moving the camera here would put the second tap on a neighbour.
+    if (entering || wasEntering) {
+      this.cancelCameraIntro();
+      this.frameSelection();
+    }
+    if (this.selectedKey && !entering && !this.reducedMotion) {
       const now = performance.now();
       this.spawnRipple(this.selectedKey, now, { colour: this.brassColour, size: 0.075, strength: 1.15, life: 1.6, ambient: false });
       this.spawnRipple(this.selectedKey, now + 420, { colour: this.brassColour, size: 0.055, strength: 0.8, life: 1.5, ambient: false });
@@ -1005,9 +1070,27 @@ export class AtlasScene {
     this.invalidate();
   }
 
-  resetView(): void {
+  rotate(direction: Direction): void {
     this.cancelCameraIntro();
-    this.goal.theta = 0;
+    if (direction === 'left' || direction === 'right') {
+      this.turn(direction === 'left' ? -0.15 : 0.15);
+    } else {
+      this.goal.phi = clamp(this.goal.phi + (direction === 'up' ? -0.1 : 0.1), MIN_PHI, MAX_PHI);
+    }
+    this.markUser();
+    this.invalidate();
+  }
+
+  private turn(delta: number): void {
+    const heading = this.goal.theta + delta;
+    this.goal.theta = this.detail ? heading : clamp(heading, -MAX_THETA, MAX_THETA);
+  }
+
+  resetView(): void {
+    this.markUser();
+    this.cancelCameraIntro();
+    // Return via the shorter arc even after several full turns of a state.
+    this.goal.theta = Math.round(this.cur.theta / (2 * Math.PI)) * 2 * Math.PI;
     this.goal.phi = DEFAULT_PHI;
     this.frameSelection();
     this.invalidate();
@@ -1027,14 +1110,15 @@ export class AtlasScene {
 
   setReducedMotion(reduced: boolean): void {
     this.reducedMotion = reduced;
+    this.holdUntil = 0;
     if (reduced) {
       this.finishIntro(performance.now());
       this.cancelCameraIntro();
       Object.assign(this.cur, this.goal);
       Object.assign(this.parallax, { x: 0, y: 0, gx: 0, gy: 0 });
       for (const r of this.ripples) r.mesh.visible = false;
-      if (this.particles) this.particles.visible = false;
     }
+    if (this.particles) this.particles.visible = !reduced && this.profile.particles > 0;
     this.invalidate();
   }
 
@@ -1043,7 +1127,11 @@ export class AtlasScene {
     const e = this.entries.get(key);
     if (!e) return null;
     const [x, y] = capital ? e.capital : e.state.anchor;
-    const v = this.tmpVec.set(x, H + this.effectiveLift(e) + 0.004, -y);
+    return this.projectPoint(x, y, H + this.effectiveLift(e) + 0.004);
+  }
+
+  private projectPoint(x: number, y: number, height: number): { x: number; y: number } | null {
+    const v = this.tmpVec.set(x, height, -y);
     this.world.localToWorld(v);
     v.project(this.camera);
     if (v.z > 1) return null;
@@ -1085,43 +1173,30 @@ export class AtlasScene {
     return Math.max(needW / (tanV * this.camera.aspect), needH / tanV);
   }
 
-  /**
-   * Camera distance at which the whole base fits the canvas from polar angle `phi`, found by projecting its real corners
-   * through a probe camera (perspective makes the near edge look bigger, so a closed-form guess is always wrong). A sideways
-   * layout offset is allowed for.
-   */
-  private computeFit(phi: number): number {
+  /** Project the eight corners onto the camera axes. Each needs its own clearance because the near
+   * edge appears larger in perspective. This also fits long coastlines turned through 90 degrees. */
+  private computeFit(phi: number, theta = 0): number {
     const [minX, minY, maxX, maxY] = this.opts.geo.meta.bounds;
     const hw = (maxX - minX) / 2 + MAP_MARGIN;
     const hd = (maxY - minY) / 2 + MAP_MARGIN;
-    const corners: Vector3[] = [];
-    for (const sx of [-1, 1]) for (const sz of [-1, 1]) for (const y of [-SHADOW_DEPTH, H]) corners.push(new Vector3(sx * hw, y, sz * hd));
-
-    const probe = new PerspectiveCamera(FOV, this.camera.aspect, 0.1, 8);
-    const limit = 0.965;
-    const shift = this.offsetX * 2; // NDC units
-    let r = 2;
-    for (let i = 0; i < 6; i++) {
-      probe.position.set(0, r * Math.cos(phi), r * Math.sin(phi));
-      probe.lookAt(0, 0, 0);
-      probe.updateMatrixWorld();
-      probe.updateProjectionMatrix();
-      let lo = Infinity;
-      let hi = -Infinity;
-      let bottom = Infinity;
-      let top = -Infinity;
-      for (const c of corners) {
-        const p = c.clone().project(probe);
-        lo = Math.min(lo, p.x);
-        hi = Math.max(hi, p.x);
-        bottom = Math.min(bottom, p.y);
-        top = Math.max(top, p.y);
+    const top = this.detail ? H + DETAIL_LIFT + DATA_LIFT : H;
+    const limit = this.detail ? 0.88 : 0.965;
+    const shift = this.offsetX * 2;
+    const tanV = Math.tan(MathUtils.degToRad(FOV) / 2);
+    const sin = Math.sin(theta), cos = Math.cos(theta);
+    const tilt = Math.sin(phi), up = Math.cos(phi);
+    let radius = 0;
+    for (const x of [-hw, hw]) for (const z of [-hd, hd]) {
+      const across = x * cos - z * sin;
+      const forward = x * sin + z * cos;
+      const horizontal = Math.abs(across) / (this.camera.aspect * (limit - Math.sign(across) * shift));
+      for (const y of [-SHADOW_DEPTH, top]) {
+        const vertical = Math.abs(y * tilt - forward * up) / limit;
+        const depth = forward * tilt + y * up;
+        radius = Math.max(radius, depth + Math.max(horizontal, vertical) / tanV);
       }
-      const scale = Math.max((hi + shift) / limit, (-lo - shift) / limit, top / limit, -bottom / limit);
-      if (Math.abs(scale - 1) < 0.004) break;
-      r *= scale;
     }
-    return r;
+    return radius;
   }
 
   /**
@@ -1157,6 +1232,7 @@ export class AtlasScene {
   }
 
   private markUser(): void {
+    this.holdUntil = 0;
     this.userTouchedAt = performance.now();
   }
 
@@ -1166,6 +1242,11 @@ export class AtlasScene {
     const rect = this.canvas.getBoundingClientRect();
     const px = clientX - rect.left;
     const py = clientY - rect.top;
+    // A visible capital pin takes priority over an adjacent state's polygon, especially on the Lagos coast.
+    for (const key of CITY_TOUR) {
+      const point = this.project(key, true);
+      if (point && Math.hypot(point.x - px, point.y - py) < (touch ? 12 : 7)) return key;
+    }
     this.raycaster.setFromCamera(new Vector2((px / rect.width) * 2 - 1, -(py / rect.height) * 2 + 1), this.camera);
     const hit = this.raycaster.intersectObjects(this.pickMeshes, false)[0];
     let key: string | null = (hit?.object.userData.key as string | undefined) ?? null;
@@ -1185,12 +1266,14 @@ export class AtlasScene {
   }
 
   private distanceToAnchor(key: string, px: number, py: number, rect: DOMRect): number {
-    const p = this.project(key);
+    const e = this.entries.get(key)!;
+    const p = this.projectPoint(...e.state.anchor, e.pick[0].position.y);
     if (!p) return Infinity;
     return Math.hypot((p.x / this.width) * rect.width - px, (p.y / this.height) * rect.height - py);
   }
 
   private updateHover(clientX: number, clientY: number): void {
+    if (this.detail) return;
     const key = this.pick(clientX, clientY, false);
     if (key !== this.hoverKey) {
       this.hoverKey = key;
@@ -1203,7 +1286,10 @@ export class AtlasScene {
   // ---- Input ----------------------------------------------------------------------------------------------------
 
   private onPointerDown = (e: PointerEvent): void => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !e.isPrimary) {
+      this.pointer = null;
+      return;
+    }
     this.pointer = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, type: e.pointerType };
     this.canvas.setPointerCapture?.(e.pointerId);
   };
@@ -1221,7 +1307,7 @@ export class AtlasScene {
         this.cancelCameraIntro();
       }
       if (p.moved) {
-        this.goal.theta = MathUtils.clamp(this.goal.theta - dx * 0.005, -MAX_THETA, MAX_THETA);
+        this.turn(-dx * (this.detail ? 0.01 : 0.005));
         if (p.type === 'mouse') this.goal.phi = MathUtils.clamp(this.goal.phi - dy * 0.004, MIN_PHI, MAX_PHI);
         this.markUser();
         this.invalidate();
@@ -1239,7 +1325,8 @@ export class AtlasScene {
     this.canvas.style.cursor = this.hoverKey ? 'pointer' : 'grab';
     if (!p.moved && Math.hypot(e.clientX - p.x0, e.clientY - p.y0) <= 6) {
       const key = this.pick(e.clientX, e.clientY, p.type === 'touch');
-      this.opts.onActivate(key);
+      if (key) this.holdUntil = performance.now() + DOUBLE_TAP_MS;
+      this.opts.onActivate(key, e);
     }
   };
 
@@ -1352,6 +1439,7 @@ export class AtlasScene {
     let moving = false;
     const rate = this.reducedMotion ? 1000 : 1;
     // Intro clock. It only starts once the first frame is on screen, so a map that loads out of view still opens properly.
+    if (!this.introDone && now < this.holdUntil && !this.entering) this.introStart += dt * 1000;
     const t = this.firstFrameSeen ? (now - this.introStart) / 1000 : -INTRO_HOLD;
 
     if (!this.introDone) {
@@ -1366,7 +1454,7 @@ export class AtlasScene {
       const selected = e.key === this.selectedKey;
       const hovered = e.key === active && !selected;
       const raise = selectLift(e.w, e.d);
-      const targetLift = e.intensity * DATA_LIFT + (selected ? raise : hovered ? raise * 0.72 : 0);
+      const targetLift = e.intensity * DATA_LIFT + (this.detail ? DETAIL_LIFT : selected ? raise : hovered ? raise * 0.6 : 0);
 
       if (this.reducedMotion) {
         e.liftNow = targetLift;
@@ -1385,8 +1473,8 @@ export class AtlasScene {
       const rise = this.riseOf(e, t);
       e.introOffset = this.introDone ? 0 : INTRO_START_LIFT * (1 - easeOutBack(rise));
       e.lift.value = e.liftNow + e.introOffset;
-      // Shader displacement is invisible to the CPU raycaster. Keep hit surfaces at the rendered height.
-      for (const mesh of e.pick) mesh.position.y = H + e.lift.value;
+      // Pick against the resting surface. A moving hover/preview must not shift a border between taps.
+      for (const mesh of e.pick) mesh.position.y = H + (this.detail ? e.lift.value : e.intensity * DATA_LIFT + e.introOffset);
 
       // Colour: zone tint, a jade tint for real listings, dimmed when something else is selected, brass when active.
       const c = this.tmpColour.copy(e.base).lerp(this.listedColour, e.intensity * 0.7);
@@ -1406,7 +1494,7 @@ export class AtlasScene {
       e.material.emissive.copy(e.colour).multiplyScalar(e.glow).add(this.tmpColour2.copy(this.flashColour).multiplyScalar(landing * 0.05));
 
       // The glowing outline: hover, selection, and the landing ping.
-      const targetEdge = selected ? 1 : hovered ? 0.62 : 0;
+      const targetEdge = selected ? 1 : hovered ? 0.62 : this.detail ? 0.24 : 0;
       e.edge = damp(e.edge, targetEdge, 12 * rate, dt);
       if (Math.abs(e.edge - targetEdge) > 0.003) moving = true;
       else e.edge = targetEdge;
@@ -1415,6 +1503,8 @@ export class AtlasScene {
         const mesh = this.ensureEdge(e);
         mesh.visible = true;
         mesh.material.uniforms.uIntensity.value = edge;
+        mesh.material.uniforms.uSpark.value = this.idleMotion && (selected || this.detail)
+          ? ((now - this.cometEpoch) / (this.detail ? 6200 : 3000)) % 1 : -1;
       } else if (e.edgeMesh) e.edgeMesh.visible = false;
     }
 
@@ -1432,7 +1522,7 @@ export class AtlasScene {
       if (k >= 1 && this.firstFrameSeen) this.cameraIntro = false;
       moving = true;
     } else {
-      const cameraRate = (this.selectedKey ? 7 : 5.5) * rate;
+      const cameraRate = (this.entering ? 7.5 : 6.5) * rate;
       for (const key of ['theta', 'phi', 'radius', 'tx', 'tz'] as const) {
         const next = damp(c[key], g[key], cameraRate, dt);
         const eps = key === 'radius' ? 0.0004 : 0.0003;
@@ -1450,8 +1540,8 @@ export class AtlasScene {
 
     // The border: traced during the intro, then a slow spark keeps running round it.
     const progress = this.introDone ? 1 : easeInOutCubic(clamp((t - INTRO_TRACE_START) / INTRO_TRACE, 0, 1));
-    this.cometOn = damp(this.cometOn, this.idleMotion ? 1 : 0, 2.5, dt);
-    const comet = (((now - this.cometEpoch) / 1000 / COMET_LOOP) % 1 + 1) % 1;
+    this.cometOn = this.idleMotion ? damp(this.cometOn, 1, 2.5, dt) : 0;
+    const comet = (((now - this.cometEpoch) / 1000 / (this.detail ? 6 : COMET_LOOP)) % 1 + 1) % 1;
     for (const b of this.borders) {
       const u = b.material.uniforms;
       u.uProgress.value = progress;
@@ -1459,12 +1549,13 @@ export class AtlasScene {
       u.uComet.value = comet;
     }
 
+    this.updateArc(now);
     this.updateLights(t, now);
     this.updateBeams(t);
     if (this.updateRipples(now)) moving = true;
 
     // Drifting dust motes
-    if (this.particles) {
+    if (this.particles?.visible) {
       const pos = this.particles.geometry.getAttribute('position');
       for (let i = 0; i < pos.count; i++) {
         let y = pos.getY(i) + dt * (0.012 + (i % 5) * 0.004);
@@ -1475,6 +1566,22 @@ export class AtlasScene {
       pos.needsUpdate = true;
     }
     return moving;
+  }
+
+  private updateArc(now: number): void {
+    const arc = this.arc;
+    if (!arc) return;
+    const step = (now - this.cometEpoch) / 3400;
+    const i = Math.floor(step) % CITY_TOUR.length;
+    const from = this.entries.get(CITY_TOUR[i]);
+    const to = this.entries.get(CITY_TOUR[(i + 1) % CITY_TOUR.length]);
+    arc.visible = false;
+    if (!this.idleMotion || this.pointer || this.hoverKey || this.externalFocus || this.selectedKey || !from || !to) return;
+    const u = arc.material.uniforms;
+    u.uPhase.value = (step % 1) * 1.8;
+    u.uFrom.value.set(from.capital[0], H + from.lift.value + 0.005, -from.capital[1]);
+    u.uTo.value.set(to.capital[0], H + to.lift.value + 0.005, -to.capital[1]);
+    arc.visible = u.uPhase.value < 1.62;
   }
 
   private updateLights(t: number, now: number): void {
@@ -1549,7 +1656,8 @@ export class AtlasScene {
       if (key) {
         const e = this.entries.get(key)!;
         const colour = key === this.selectedKey ? this.brassColour : e.intensity > 0 ? this.listedLightColour : this.rippleColour;
-        this.spawnRipple(key, now, { colour, size: 0.032 + Math.random() * 0.02 + e.intensity * 0.015, strength: 0.6, life: 2.4, ambient: true });
+        const size = this.detail ? 0.16 : 0.04 + Math.random() * 0.02 + e.intensity * 0.015;
+        this.spawnRipple(key, now, { colour: this.detail ? this.brassColour : colour, size, strength: 0.8, life: 2.4, ambient: true });
       }
       this.nextRippleAt = now + (RIPPLE_GAP[0] + Math.random() * (RIPPLE_GAP[1] - RIPPLE_GAP[0])) * 1000;
     }
@@ -1598,13 +1706,19 @@ export class AtlasScene {
     // Ease out of the idle orbit when aiming, so the map never jumps under the pointer.
     const elapsed = Math.min(0.1, (now - this.lastRender) / 1000);
     this.swayWeight = this.idleMotion ? damp(this.swayWeight, swaying ? 1 : 0, 4, elapsed) : 0;
-    const sway = Math.sin(seconds * 0.32) * SWAY * this.swayWeight;
-    const breathe = Math.sin(seconds * 0.21) * 0.012 * this.swayWeight;
+    const sway = Math.sin(seconds * 0.32) * (this.detail ? 0.19 : SWAY) * this.swayWeight;
+    const breathe = Math.sin(seconds * 0.38) * (this.detail ? 0.05 : 0.022) * this.swayWeight;
     const theta = c.theta + sway + this.parallax.x;
     const phi = clamp(c.phi + breathe + this.parallax.y, 0.05, MAX_PHI);
     const sinPhi = Math.sin(phi);
-    this.camera.position.set(c.tx + c.radius * sinPhi * Math.sin(theta), c.radius * Math.cos(phi), c.tz + c.radius * sinPhi * Math.cos(theta));
-    this.camera.lookAt(c.tx, 0, c.tz);
+    // Keep the hit surface still during a possible double-tap, even partway through the idle orbit.
+    if (now >= this.holdUntil || this.entering) {
+      // Preserve manual zoom while fitting the rotated state. Ignore tiny idle movements to keep the scale steady.
+      const fit = this.detail && !this.cameraIntro ? Math.max(this.fitRadius, this.computeFit(c.phi, c.theta)) : this.fitRadius;
+      const radius = c.radius * fit / this.fitRadius;
+      this.camera.position.set(c.tx + radius * sinPhi * Math.sin(theta), radius * Math.cos(phi), c.tz + radius * sinPhi * Math.cos(theta));
+      this.camera.lookAt(c.tx, 0, c.tz);
+    }
 
     // The key light drifts slowly, so highlights slide across the walls.
     if (this.idleMotion) {
