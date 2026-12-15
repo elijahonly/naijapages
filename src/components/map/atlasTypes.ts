@@ -13,6 +13,8 @@ export interface AtlasRendererProps {
   geo: NigeriaGeo;
   stats: ReadonlyMap<string, StateStat>;
   selectedKey: string | null;
+  entering: boolean;
+  reducedMotion: boolean;
   /** State highlighted by keyboard or hover from outside the renderer. */
   focusKey: string | null;
   onActivate: AtlasActivation;

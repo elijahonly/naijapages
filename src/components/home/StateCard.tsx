@@ -23,8 +23,8 @@ export function StateCard({ selected, summary, loaded, onSelect }: StateCardProp
       {!selected && (
         <p className="flex items-center gap-2">
           <MousePointerClick className="size-4 text-jade-300" aria-hidden="true" />
-          <span className="pointer-coarse:hidden">Double-click a state to open its directory</span>
-          <span className="hidden pointer-coarse:inline">Double-tap a state to open its directory</span>
+          <span className="pointer-coarse:hidden">Click to zoom · Double-click to open</span>
+          <span className="hidden pointer-coarse:inline">Tap to zoom · Double-tap to open</span>
         </p>
       )}
       <label className="relative">

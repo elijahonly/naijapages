@@ -68,10 +68,11 @@ as a separate chunk only after the page is idle, and always sits on top of a rea
 get by default when save-data is on, a software rasteriser is detected or the device is very low-end. Visitors who prefer
 reduced motion still get the 3D map with immediate navigation and no intro or idle animation.
 
-Tap or click a state or city label once to preview the state and scope the homepage search. Double-tap or
-double-click the same place to open its directory. Both taps must fall within 500 ms and 32 CSS pixels.
+Click or tap a state or city label once to zoom in and scope the homepage search. Double-click or double-tap
+to open its directory. The map follows the first target if it moves under the pointer during the zoom.
+Use **Back to all of Nigeria** to zoom back out.
 Dragging rotates the 3D map. Use the zoom controls or Ctrl/Cmd + scroll to zoom. Plain scrolling moves the page.
-Arrow keys move between states, Enter opens the directory, Space previews a state and Escape resets the view.
+Arrow keys move between states, Enter opens the directory, Space zooms in and Escape resets the view.
 The state picker and **Open directory** link also work without a double-tap.
 
 Each of the 36 state directories and the FCT displays its own 3D boundary and capital above the listings.

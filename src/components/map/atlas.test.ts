@@ -5,7 +5,7 @@ import raw from '../../data/geo/nigeriaStates.json' with { type: 'json' };
 import type { NigeriaGeoFile } from '../../data/geo/types.ts';
 import { loopArea, loopLength, nationalOutline, rotateLoopTo, simplifyLoop } from './atlasOutline.ts';
 import { intensityFor, maxCount, mixHex } from './atlasPalette.ts';
-import { atlasDestination, isDoubleTap, nearestInDirection } from './atlasNavigation.ts';
+import { atlasDestination, FOCUS_MS, isDoubleTap, nearestInDirection, OPEN_MS, stateZoom, zoomProgress } from './atlasNavigation.ts';
 import { planAtlas } from './atlasSupport.ts';
 import { parseRoute } from '../../lib/router.ts';
 
@@ -37,11 +37,48 @@ describe('map double-tap', () => {
     assert.ok(isDoubleTap(first, { ...first, timeStamp: 1600, clientX: 262 }));
   });
 
+  it('keeps a stationary double-click on the original state as the map zooms underneath', () => {
+    const second = { ...first, key: 'ogun', timeStamp: 1420 };
+    assert.ok(isDoubleTap(first, second, true));
+    assert.ok(isDoubleTap(first, { ...second, key: null }, true));
+    assert.equal(isDoubleTap(first, { ...second, clientX: 245 }, true), false);
+    assert.equal(isDoubleTap(first, { ...second, timeStamp: 1610 }, true), false);
+    assert.equal(isDoubleTap({ ...first, key: null }, second, true), false);
+  });
+
   it('rejects a different state, distant second tap, stale tap or reversed event order', () => {
     assert.equal(isDoubleTap(first, { ...first, key: 'ogun', timeStamp: 1190 }), false);
     assert.equal(isDoubleTap(first, { ...first, clientX: 254, clientY: 189 }), false);
     assert.equal(isDoubleTap(first, { ...first, timeStamp: 1601 }), false);
     assert.equal(isDoubleTap(first, { ...first, timeStamp: 990 }), false);
+  });
+});
+
+describe('atlas zoom', () => {
+  it('fits every state in the preview with a closer view for entry', () => {
+    for (const state of geo.states) {
+      const [w, s, e, n] = state.bbox;
+      const preview = stateZoom(state, false);
+      assert.ok(preview > 1 && preview < stateZoom(state, true), state.key);
+      assert.ok(Math.max(e - w, n - s) * preview < 0.7, state.key);
+    }
+    assert.ok(stateZoom(geo.byKey.get('fct')!, false) > stateZoom(geo.byKey.get('borno')!, false));
+  });
+
+  it('eases both directions and finishes entry faster than a single-click zoom', () => {
+    assert.ok(OPEN_MS < FOCUS_MS);
+    for (const entering of [true, false]) {
+      const duration = entering ? OPEN_MS : FOCUS_MS;
+      for (const [from, to] of [[3, 1], [1, 3]]) {
+        const progress = (ms: number) => zoomProgress(ms, entering, from, to);
+        assert.equal(progress(-1), 0);
+        assert.equal(progress(duration), 1);
+        assert.equal(progress(duration + 20), 1);
+        assert.ok(progress(duration / 4) < progress(duration / 2));
+        const mid = from + (to - from) * progress(duration / 2);
+        assert.ok(Math.abs(1 / mid - (1 / from + 1 / to) / 2) < 1e-8);
+      }
+    }
   });
 });
 

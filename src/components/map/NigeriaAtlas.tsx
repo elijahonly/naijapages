@@ -7,7 +7,7 @@ import { cn } from '../../lib/cn';
 import { navigate, paths } from '../../lib/router';
 import type { StateInfo } from '../../types';
 import { Link } from '../ui/Link';
-import { ARROW_DIRECTIONS, atlasDestination, isDoubleTap, nearestInDirection, type AtlasTap } from './atlasNavigation';
+import { ARROW_DIRECTIONS, atlasDestination, isDoubleTap, nearestInDirection, OPEN_MS, type AtlasTap } from './atlasNavigation';
 import { detectAtlasPlan } from './atlasSupport';
 import type { AtlasActivation, AtlasProject, AtlasQuality, StateStat } from './atlasTypes';
 import { NigeriaMapSvg } from './NigeriaMapSvg';
@@ -84,7 +84,7 @@ export function NigeriaAtlas({ stats, loaded, stateInfo, selectedKey: previewKey
   const openingKey = opening?.key;
   const selectedKey = openingKey ?? previewKey;
 
-  const lastTap = useRef<AtlasTap | null>(null);
+  const lastTap = useRef<(AtlasTap & { origin: ReturnType<AtlasProject> }) | null>(null);
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const cancelTap = useCallback(() => { lastTap.current = null; }, []);
 
@@ -92,6 +92,7 @@ export function NigeriaAtlas({ stats, loaded, stateInfo, selectedKey: previewKey
     cancelTap();
     setOpening(null);
     setKbKey(null);
+    setHoverKey(null);
     onSelect?.(null);
     sceneRef.current?.resetView();
   };
@@ -113,29 +114,34 @@ export function NigeriaAtlas({ stats, loaded, stateInfo, selectedKey: previewKey
     else setOpening(destination);
   }, [cancelTap, detailKey, reducedMotion]);
 
-  // Keep the camera and the hit target steady on the first tap. Only a second tap opens the page.
   const activate = useCallback<AtlasActivation>((key, event) => {
     if (opening || drag.current?.moved) return;
-    if (!key) {
-      cancelTap();
-      onSelect?.(null);
-      return;
-    }
     const tap = { key, clientX: event.clientX, clientY: event.clientY, timeStamp: event.timeStamp };
-    if ((detailKey || previewKey === key) && isDoubleTap(lastTap.current, tap)) {
-      open(key);
-      return;
+    const previous = lastTap.current;
+    if (previous?.key && (detailKey || previewKey === previous.key)) {
+      // Track movement of the original state, even when the cursor is now over water or a neighbour.
+      const now = projectRef.current?.(previous.key);
+      const moved = !detailKey && now && previous.origin &&
+        Math.hypot(now.x - previous.origin.x, now.y - previous.origin.y) > 6;
+      if (isDoubleTap(previous, tap, !!moved)) {
+        open(previous.key);
+        return;
+      }
     }
-    lastTap.current = tap;
+    lastTap.current = key ? { ...tap, origin: projectRef.current?.(key) ?? null } : null;
     setKbKey(null);
     onSelect?.(key);
-  }, [cancelTap, detailKey, onSelect, open, opening, previewKey]);
+  }, [detailKey, onSelect, open, opening, previewKey]);
 
   useEffect(() => {
     if (!opening) return;
-    const id = window.setTimeout(() => navigate(opening.href), 360);
+    const id = window.setTimeout(() => {
+      const enter = () => navigate(opening.href);
+      if (!reducedMotion && document.startViewTransition) document.startViewTransition(enter);
+      else enter();
+    }, reducedMotion ? 0 : OPEN_MS);
     return () => window.clearTimeout(id);
-  }, [opening]);
+  }, [opening, reducedMotion]);
 
   useEffect(() => {
     window.addEventListener('scroll', cancelTap, { passive: true });
@@ -385,6 +391,7 @@ export function NigeriaAtlas({ stats, loaded, stateInfo, selectedKey: previewKey
       aria-roledescription="interactive map"
       aria-label={stateInfo ? `Map of ${stateInfo.name}, capital ${stateInfo.capital}` : "Map of Nigeria's 36 states and the Federal Capital Territory"}
       data-renderer={mode}
+      data-zoomed={!!selectedKey}
       data-paused={reducedMotion}
       aria-describedby={descId}
       onKeyDown={onKeyDown}
@@ -414,11 +421,11 @@ export function NigeriaAtlas({ stats, loaded, stateInfo, selectedKey: previewKey
       <p id={descId} className="sr-only">
         {stateInfo
           ? 'Press Enter to jump to business listings. In 3D, use the arrow keys to rotate and plus or minus to zoom. Escape resets the view.'
-          : 'Double-tap a state to open its directory. Use arrow keys to move, Enter to open, Space to preview and Escape to reset. You can also choose a state below.'}
+          : 'Tap a state to zoom in. Double-tap to open its directory. Use arrow keys to move, Enter to open, Space to zoom and Escape to reset. You can also choose a state below.'}
       </p>
 
       {geo && !posterGone && (
-        <div className={cn('absolute inset-0 transition-[opacity,filter] duration-500', ready3d ? 'pointer-events-none opacity-0 blur-sm' : 'opacity-100')}>
+        <div className={cn('atlas-surface absolute inset-0 duration-500', ready3d ? 'pointer-events-none opacity-0 blur-sm' : 'opacity-100')}>
           {/* The entrance animation lives on an inner element so it can never override the crossfade above. */}
           <div className={cn('h-full w-full', !reducedMotion && 'animate-fade-in')}>
             <NigeriaMapSvg
@@ -426,6 +433,8 @@ export function NigeriaAtlas({ stats, loaded, stateInfo, selectedKey: previewKey
               geo={geo}
               stats={stats}
               selectedKey={selectedKey}
+              entering={!!openingKey}
+              reducedMotion={reducedMotion}
               focusKey={openingKey ?? kbKey ?? hoverKey}
               onActivate={activate}
               onHover={setHoverKey}
@@ -440,7 +449,7 @@ export function NigeriaAtlas({ stats, loaded, stateInfo, selectedKey: previewKey
         <canvas
           ref={canvasRef}
           aria-hidden="true"
-          className={cn('absolute inset-0 h-full w-full cursor-grab transition-opacity duration-500', ready3d ? 'opacity-100' : 'pointer-events-none opacity-0')}
+          className={cn('atlas-surface absolute inset-0 h-full w-full cursor-grab duration-500', ready3d ? 'opacity-100' : 'pointer-events-none opacity-0')}
         />
       )}
 
