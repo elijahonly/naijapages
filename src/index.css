@@ -1,5 +1,6 @@
 /* Fonts are self-hosted (no third-party requests, cached with the app). Both include the Naira sign and Yoruba/Igbo letters. */
 @import '@fontsource-variable/fraunces/opsz.css';
+@import '@fontsource-variable/fraunces/opsz-italic.css';
 @import '@fontsource-variable/plus-jakarta-sans/wght.css';
 
 @import 'tailwindcss';

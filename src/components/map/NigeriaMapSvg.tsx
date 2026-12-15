@@ -7,7 +7,7 @@ import { PALETTE, ZONE_TOP, intensityFor, maxCount, mixHex } from './atlasPalett
 import type { AtlasRendererProps } from './atlasTypes';
 
 const SCALE = 1000; // 1 map unit (national width) = 1000 SVG units
-const WALL = 7; // visible thickness of an unselected state
+const WALL = 15; // visible thickness of an unselected state
 const LIFT = 15; // how far a hovered or selected state rises
 const PAD = 28;
 /** States smaller than this get an invisible, larger tap target. */
@@ -24,7 +24,7 @@ const ZONE_BY_KEY = new Map(STATES_DATA.map((s) => [s.key, s.zone]));
  * `decorated` adds the glowing border and the city lights. It is off while the SVG is only the poster for the 3D scene,
  * which brings its own lights on during its opening, so nothing appears, vanishes and appears again.
  */
-function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onSelect, onHover, onProject, decorated = false }: AtlasRendererProps & { decorated?: boolean }) {
+function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onActivate, onHover, onProject, decorated = false }: AtlasRendererProps & { decorated?: boolean }) {
   const svgRef = useRef<SVGSVGElement>(null);
 
   const layout = useMemo(() => {
@@ -54,7 +54,7 @@ function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onSelect, onHove
   }, [geo, stats, peak, selectedKey]);
 
   const project = useCallback(
-    (key: string) => {
+    (key: string, capital = false) => {
       const svg = svgRef.current;
       const state = geo.byKey.get(key);
       if (!svg || !state) return null;
@@ -64,9 +64,11 @@ function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onSelect, onHove
       const offX = (rect.width - layout.w * scale) / 2;
       const offY = (rect.height - layout.h * scale) / 2;
       const lifted = key === active ? LIFT : 0;
+      const coords = STATE_CAPITALS[key];
+      const [x, y] = capital && coords ? projectLonLat(geo.meta, coords[1], coords[0]) : state.anchor;
       return {
-        x: offX + (state.anchor[0] * SCALE - layout.x) * scale,
-        y: offY + (-state.anchor[1] * SCALE - layout.y - lifted) * scale,
+        x: offX + (x * SCALE - layout.x) * scale,
+        y: offY + (-y * SCALE - layout.y - lifted) * scale,
       };
     },
     [geo, layout, active],
@@ -124,13 +126,18 @@ function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onSelect, onHove
       onPointerLeave={() => onHover(null)}
       onClick={(e) => {
         const key = keyFromEvent(e);
-        onSelect(key && key === selectedKey ? null : key);
+        onActivate(key);
       }}
     >
       <defs>
         {geo.states.map((s) => (
           <path key={s.key} id={`ng-${s.key}`} d={paths.get(s.key)} />
         ))}
+        <linearGradient id="ng-relief" gradientUnits="userSpaceOnUse" x1="-250" y1="-410" x2="170" y2="410">
+          <stop stopColor="#abffdd" stopOpacity="0.23" />
+          <stop offset="0.55" stopColor="#48eec6" stopOpacity="0.03" />
+          <stop offset="1" stopColor="#002322" stopOpacity="0.36" />
+        </linearGradient>
         <filter id="ng-drop" x="-10%" y="-10%" width="120%" height="130%">
           <feDropShadow dx="0" dy="14" stdDeviation="14" floodColor="#02050f" floodOpacity="0.55" />
         </filter>
@@ -153,9 +160,10 @@ function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onSelect, onHove
         )}
       </defs>
 
-      {/* A brass halo round the whole country, under everything else so only its outer half shows. */}
+      {/* A jade halo round the whole country, under everything else so only its outer half shows. */}
       {decorated && outlinePath && (
         <g pointerEvents="none">
+          <path className="atlas-trace" d={outlinePath} pathLength="1" fill="none" stroke={PALETTE.borderHot} strokeWidth="5" />
           <path d={outlinePath} fill="none" stroke={PALETTE.border} strokeWidth={12} strokeOpacity={0.4} strokeLinejoin="round" filter="url(#ng-glow)" />
           <path d={outlinePath} fill="none" stroke={PALETTE.borderHot} strokeWidth={1.6} strokeOpacity={0.55} strokeLinejoin="round" />
         </g>
@@ -167,10 +175,14 @@ function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onSelect, onHove
           <use key={`w-${s.key}`} href={`#ng-${s.key}`} fill={colours.get(s.key)?.wall} transform={`translate(0 ${WALL})`} />
         ))}
       </g>
-      <g stroke={PALETTE.groove} strokeWidth={1.3} strokeLinejoin="round" style={{ vectorEffect: 'non-scaling-stroke' }}>
+      <g stroke={PALETTE.groove} strokeWidth={1.65} strokeLinejoin="round" style={{ vectorEffect: 'non-scaling-stroke' }}>
         {geo.states.map((s) => (
           <use key={`t-${s.key}`} href={`#ng-${s.key}`} data-key={s.key} fill={colours.get(s.key)?.top} className="cursor-pointer" />
         ))}
+      </g>
+
+      <g pointerEvents="none" fill="url(#ng-relief)">
+        {geo.states.map((s) => <use key={s.key} href={`#ng-${s.key}`} />)}
       </g>
 
       {/* Generous tap targets for the smallest states (FCT, Lagos, Ekiti…). */}
@@ -182,7 +194,7 @@ function NigeriaMapSvgImpl({ geo, stats, selectedKey, focusKey, onSelect, onHove
 
       {/* The raised state is drawn last so it overlaps its neighbours. A stack of copies gives it thickness. */}
       {active && paths.has(active) && (
-        <g pointerEvents="none" className="atlas-rise">
+        <g key={active} pointerEvents="none" className="atlas-rise">
           {[WALL, WALL * 0.2, -LIFT * 0.25, -LIFT * 0.5, -LIFT * 0.75].map((dy, i) => (
             <use key={i} href={`#ng-${active}`} fill={active === selectedKey ? PALETTE.selectedSide : mixHex(PALETTE.hoverTop, '#000000', 0.5)} transform={`translate(0 ${dy})`} />
           ))}

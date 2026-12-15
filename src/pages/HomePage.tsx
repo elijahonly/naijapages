@@ -16,8 +16,8 @@ export function HomePage() {
   return (
     <>
       <Hero />
-      <MarketplaceShowcase />
       <CategoryIndex />
+      <MarketplaceShowcase />
       <FeaturedDiscoveries />
       <LocationsSection />
       <JoinSection />

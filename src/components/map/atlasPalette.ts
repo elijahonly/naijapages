@@ -1,38 +1,31 @@
 import type { GeopoliticalZoneCode } from '../../types';
 import type { StateStat } from './atlasTypes';
 
-/**
- * Colours for the map. Everything starts as adire indigo with a faint tint per geopolitical zone
- * (neighbouring states read as a family). Real data adds to that: states that have listings take on a
- * jade tint and rise slightly; selection and hover use brass. With no listings at all the map is a calm,
- * uniform indigo relief, which is the honest picture of an empty directory.
- */
+/** Jade relief by zone. Listing density brightens the surface, brass marks the active state. */
 export const ZONE_TOP: Record<GeopoliticalZoneCode, string> = {
-  NW: '#313c7c',
-  NE: '#2d3877',
-  NC: '#354182',
-  SW: '#333b80',
-  SS: '#2d4079',
-  SE: '#3a3f86',
+  NW: '#08755e',
+  NE: '#0b6455',
+  NC: '#10866b',
+  SW: '#097563',
+  SS: '#0b6659',
+  SE: '#0a8369',
 };
 
 export const PALETTE = {
   stage: '#0a1022',
-  side: '#0e1634',
-  plinth: '#0b1129',
-  listed: '#1f8a75',
-  hoverTop: '#c9a04c',
-  selectedTop: '#c08e2e',
+  listed: '#4adca3',
+  hoverTop: '#e9b34b',
+  selectedTop: '#e6a838',
   selectedSide: '#6f5019',
-  groove: '#0a0f26',
+  groove: '#94ebcd',
   label: '#f2ecdf',
-  /** Light effects. Brass for the border, selection and the intro; warm ivory for city lights; jade where listings are. */
-  border: '#d39a35',
-  borderHot: '#fff0c9',
+  /** Light effects. Brass for selection and the intro; warm ivory for city lights; jade where listings are. */
+  border: '#36d49b',
+  borderHot: '#d8fff1',
   flash: '#f1c15a',
-  cityLight: '#ffdca0',
+  cityLight: '#fff2c7',
   capitalLight: '#ffc861',
-  listedLight: '#58e0b6',
+  listedLight: '#aeffdf',
   ripple: '#f3d08a',
   edge: '#f2c35b',
 };

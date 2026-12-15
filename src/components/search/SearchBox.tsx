@@ -11,7 +11,7 @@ import { buildSuggestions, type Suggestion } from '../../lib/search';
 import type { StateInfo } from '../../types';
 import { categoryIcon } from '../home/categoryMeta';
 
-export type SearchVariant = 'hero' | 'overlay' | 'inline';
+export type SearchVariant = 'home' | 'hero' | 'overlay' | 'inline';
 
 interface SearchBoxProps {
   variant?: SearchVariant;
@@ -28,6 +28,7 @@ interface SearchBoxProps {
 }
 
 const shell: Record<SearchVariant, string> = {
+  home: 'h-[3.75rem] bg-white text-ink-950 shadow-xl focus-within:ring-4 focus-within:ring-jade-300/60',
   hero:
     'h-[3.75rem] bg-white/[0.08] text-ivory ring-1 ring-white/15 backdrop-blur-xl shadow-[0_10px_40px_-12px_rgb(0_0_0/0.6)] ' +
     'focus-within:bg-white/[0.12] focus-within:ring-brass-400/80 focus-within:shadow-[0_0_0_6px_rgb(220_171_69/0.14),0_10px_40px_-12px_rgb(0_0_0/0.6)]',
@@ -39,6 +40,7 @@ const shell: Record<SearchVariant, string> = {
 };
 
 const placeholderColour: Record<SearchVariant, string> = {
+  home: 'placeholder:text-ink-500',
   hero: 'placeholder:text-ivory/50',
   overlay: 'placeholder:text-ivory/50',
   inline: 'placeholder:text-ink-400',
@@ -133,7 +135,8 @@ export function SearchBox({ variant = 'hero', scope, onClearScope, autoFocus, in
   };
 
   const activeId = showList && active >= 0 ? `${uid}-opt-${active}` : undefined;
-  const dark = variant !== 'inline';
+  const home = variant === 'home';
+  const dark = variant === 'hero' || variant === 'overlay';
 
   const Row = ({ s, index }: { s: Suggestion; index: number }) => {
     const isActive = active === index;
@@ -208,7 +211,7 @@ export function SearchBox({ variant = 'hero', scope, onClearScope, autoFocus, in
         }}
         className={cn('flex items-center gap-2 rounded-full pl-5 pr-1.5 transition-[background-color,box-shadow] duration-200', shell[variant])}
       >
-        <Search className={cn('h-5 w-5 shrink-0', dark ? 'text-ivory/60' : 'text-ink-400')} aria-hidden="true" />
+        <Search className={cn('h-5 w-5 shrink-0', home && scope && 'max-sm:hidden', home ? 'text-jade-700' : dark ? 'text-ivory/60' : 'text-ink-400')} aria-hidden="true" />
         {scope && (
           <button
             type="button"
@@ -216,11 +219,11 @@ export function SearchBox({ variant = 'hero', scope, onClearScope, autoFocus, in
             aria-label={`Searching in ${scope.name}. Remove this limit`}
             className={cn(
               'group inline-flex shrink-0 items-center gap-1 rounded-full py-1 pl-3 pr-2 text-[13px] font-semibold',
-              dark ? 'bg-brass-400/20 text-brass-200 hover:bg-brass-400/30' : 'bg-jade-50 text-jade-800 hover:bg-jade-100 dark:bg-jade-950 dark:text-jade-200',
+              home ? 'bg-jade-50 text-jade-800 hover:bg-jade-100 max-sm:-ml-2 max-sm:max-w-[38%]' : dark ? 'bg-brass-400/20 text-brass-200 hover:bg-brass-400/30' : 'bg-jade-50 text-jade-800 hover:bg-jade-100 dark:bg-jade-950 dark:text-jade-200',
             )}
           >
-            in {scope.name === 'FCT' ? 'Abuja' : scope.name}
-            <X className="h-3.5 w-3.5 opacity-70 group-hover:opacity-100" aria-hidden="true" />
+            <span className="truncate">in {scope.name === 'FCT' ? 'Abuja' : scope.name}</span>
+            <X className="h-3.5 w-3.5 shrink-0 opacity-70 group-hover:opacity-100" aria-hidden="true" />
           </button>
         )}
         <input
@@ -256,7 +259,7 @@ export function SearchBox({ variant = 'hero', scope, onClearScope, autoFocus, in
               setValue('');
               inputRef.current?.focus();
             }}
-            className={cn('grid h-9 w-9 shrink-0 place-items-center rounded-full', dark ? 'text-ivory/60 hover:bg-white/10' : 'text-ink-400 hover:bg-ink-100 dark:hover:bg-ink-800')}
+            className={cn('grid h-9 w-9 shrink-0 place-items-center rounded-full', dark ? 'text-ivory/60 hover:bg-white/10' : home ? 'text-ink-600 hover:bg-ink-100' : 'text-ink-400 hover:bg-ink-100 dark:hover:bg-ink-800')}
           >
             <X className="h-4 w-4" />
           </button>
@@ -266,10 +269,15 @@ export function SearchBox({ variant = 'hero', scope, onClearScope, autoFocus, in
           aria-label="Search"
           className={cn(
             'grid shrink-0 place-items-center rounded-full transition active:scale-95',
-            variant === 'inline' ? 'h-9 w-9 bg-ink-900 text-white hover:bg-ink-800 dark:bg-ivory dark:text-ink-950' : 'h-12 w-12 bg-brass-400 text-ink-950 hover:bg-brass-300',
+            home ? 'h-12 min-w-12 bg-jade-600 text-white hover:bg-jade-700 sm:px-6' : variant === 'inline' ? 'h-9 w-9 bg-ink-900 text-white hover:bg-ink-800 dark:bg-ivory dark:text-ink-950' : 'h-12 w-12 bg-brass-400 text-ink-950 hover:bg-brass-300',
           )}
         >
-          <ArrowRight className="h-5 w-5" aria-hidden="true" />
+          {home ? (
+            <>
+              <span className="hidden text-[15px] font-bold sm:inline">Search</span>
+              <ArrowRight className="size-5 sm:hidden" aria-hidden="true" />
+            </>
+          ) : <ArrowRight className="size-5" aria-hidden="true" />}
         </button>
       </form>
 

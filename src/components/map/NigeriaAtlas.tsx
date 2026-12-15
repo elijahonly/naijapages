@@ -1,18 +1,28 @@
-import { LocateFixed, Minus, Plus } from 'lucide-react';
+import { ArrowUpRight, LocateFixed, Minus, Plus } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { loadNigeriaGeo, type NigeriaGeo } from '../../data/geo/nigeriaGeo';
 import { STATES_DATA, ZONES } from '../../data/nigeriaData';
 import { usePrefersReducedMotion } from '../../hooks/useMediaQuery';
 import { cn } from '../../lib/cn';
-import { ARROW_DIRECTIONS, nearestInDirection } from './atlasNavigation';
+import { navigate, paths } from '../../lib/router';
+import { Link } from '../ui/Link';
+import { ARROW_DIRECTIONS, atlasDestination, nearestInDirection } from './atlasNavigation';
 import { detectAtlasPlan } from './atlasSupport';
-import type { AtlasQuality, StateStat } from './atlasTypes';
+import type { AtlasProject, AtlasQuality, StateStat } from './atlasTypes';
 import { NigeriaMapSvg } from './NigeriaMapSvg';
 import type { AtlasScene } from './atlasScene';
 
 const INFO_BY_KEY = new Map(STATES_DATA.map((s) => [s.key, s]));
 
+const LANDMARKS = [
+  { key: 'lagos', label: 'Lagos' },
+  { key: 'fct', label: 'Abuja' },
+  { key: 'kano', label: 'Kano' },
+  { key: 'rivers', label: 'Port Harcourt' },
+];
+
 export interface NigeriaAtlasProps {
+  loaded: boolean;
   stats: ReadonlyMap<string, StateStat>;
   selectedKey: string | null;
   onSelect: (key: string | null) => void;
@@ -22,7 +32,7 @@ export interface NigeriaAtlasProps {
 }
 
 const countText = (stat: StateStat | undefined) =>
-  stat && stat.count > 0 ? `${stat.count} ${stat.count === 1 ? 'business' : 'businesses'} listed` : 'No businesses listed yet';
+  stat && stat.count > 0 ? `${stat.count.toLocaleString('en-NG')} ${stat.count === 1 ? 'business' : 'businesses'}` : 'No listings yet';
 
 /** Runs `fn` once the browser is idle (or soon after), so loading 3D never competes with first paint. */
 function whenIdle(fn: () => void): () => void {
@@ -39,7 +49,7 @@ function whenIdle(fn: () => void): () => void {
  * replaced by the interactive 3D scene (loaded lazily). If 3D is unavailable, slow, or fails, the SVG map stays
  * and everything still works. Keyboard and screen-reader users get arrow-key navigation and spoken announcements.
  */
-export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, className }: NigeriaAtlasProps) {
+export function NigeriaAtlas({ stats, loaded, selectedKey: previewKey, onSelect, layoutOffset = 0, className }: NigeriaAtlasProps) {
   const descId = useId();
   const reducedMotion = usePrefersReducedMotion();
   const plan = useMemo(() => (typeof window === 'undefined' ? { use3d: false, quality: 'low' as AtlasQuality, forced: false } : detectAtlasPlan(window.location.search)), []);
@@ -53,18 +63,40 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
   const [posterGone, setPosterGone] = useState(false);
   /** 3D was planned but failed, so the SVG map is now the whole experience. */
   const [fellBack, setFellBack] = useState(false);
-  const [announcement, setAnnouncement] = useState('');
+  const [opening, setOpening] = useState<ReturnType<typeof atlasDestination>>(null);
+  const openingKey = opening?.key;
+  const selectedKey = openingKey ?? previewKey;
+
+  // Both renderers and the keyboard enter the same state directory. Only an explicit activation
+  // navigates. The native picker and Space can still preview a state and scope the search.
+  const activate = useCallback((key: string | null) => {
+    const destination = atlasDestination(key);
+    if (!destination) {
+      setOpening(null);
+      onSelect(null);
+      return;
+    }
+    if (reducedMotion) navigate(destination.href);
+    else setOpening(destination);
+  }, [onSelect, reducedMotion]);
+
+  useEffect(() => {
+    if (!opening) return;
+    const id = window.setTimeout(() => navigate(opening.href), 300);
+    return () => window.clearTimeout(id);
+  }, [opening]);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const sceneRef = useRef<AtlasScene | null>(null);
-  const projectRef = useRef<((key: string) => { x: number; y: number } | null) | null>(null);
+  const projectRef = useRef<AtlasProject | null>(null);
+  const landmarks = useRef(new Map<string, HTMLSpanElement>());
   const hoverLabelRef = useRef<HTMLDivElement>(null);
   const selectedLabelRef = useRef<HTMLDivElement>(null);
 
   // Latest values for callbacks that outlive a render (the scene is created once).
-  const live = useRef({ stats, selectedKey, onSelect, layoutOffset, reducedMotion, mode, active: null as string | null });
-  live.current = { stats, selectedKey, onSelect, layoutOffset, reducedMotion, mode, active: kbKey ?? hoverKey };
+  const live = useRef({ stats, selectedKey, activate, layoutOffset, reducedMotion, mode, active: null as string | null });
+  live.current = { stats, selectedKey, activate, layoutOffset, reducedMotion, mode, active: openingKey ?? kbKey ?? hoverKey };
 
   useEffect(() => {
     let cancelled = false;
@@ -79,6 +111,9 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
   // ---- Labels: React owns their text, the renderer owns their position ------------------------------------------
   const placeLabels = useCallback(() => {
     const { selectedKey: sel, active } = live.current;
+    const container = containerRef.current;
+    if (!container) return;
+    const { clientWidth: width, clientHeight: height } = container;
     const place = (el: HTMLElement | null, key: string | null) => {
       if (!el) return;
       const p = key ? projectRef.current?.(key) : null;
@@ -86,19 +121,30 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
         el.style.opacity = '0';
         return;
       }
+      const x = Math.max(74, Math.min(width - 74, p.x));
+      const y = Math.max(60, Math.min(height, p.y - 10));
       el.style.opacity = '1';
-      el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0) translate(-50%, -100%)`;
+      el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -100%)`;
     };
     place(hoverLabelRef.current, active && active !== sel ? active : null);
-    place(selectedLabelRef.current, sel);
+    place(selectedLabelRef.current, !active || active === sel ? sel : null);
+    if (!sel) {
+      for (const [key, el] of landmarks.current) {
+        const p = projectRef.current?.(key, true);
+        const below = key === 'lagos' || key === 'rivers';
+        const visible = p && p.x > 12 && p.x < width - 12 && p.y > (below ? 5 : 32) && p.y < height - (below ? 24 : 6);
+        el.style.visibility = visible ? 'visible' : 'hidden';
+        if (visible) el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0)`;
+      }
+    }
   }, []);
 
   useLayoutEffect(() => {
     placeLabels();
-  }, [placeLabels, hoverKey, kbKey, selectedKey, geo, mode]);
+  }, [placeLabels, hoverKey, kbKey, selectedKey, openingKey, geo, mode]);
 
   const handleSvgProject = useCallback(
-    (project: (key: string) => { x: number; y: number } | null) => {
+    (project: AtlasProject) => {
       if (live.current.mode !== 'svg') return;
       projectRef.current = project;
       placeLabels();
@@ -129,11 +175,15 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
 
     const fallBack = (why: unknown) => {
       if (why) console.warn('[atlas] 3D unavailable, using the 2D map.', why);
+      ro?.disconnect();
+      io?.disconnect();
+      setHoverKey(null);
       scene?.dispose();
       scene = null;
       sceneRef.current = null;
       projectRef.current = null;
       setMode('svg');
+      setPosterGone(false);
       setFellBack(true);
     };
 
@@ -151,7 +201,7 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
           reducedMotion: live.current.reducedMotion,
           zoneOf,
           onHover: setHoverKey,
-          onSelect: (key) => live.current.onSelect(key),
+          onActivate: (key) => live.current.activate(key),
           onRendered: () => {
             placeLabels();
             if (!revealed) {
@@ -163,7 +213,7 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
         });
         scene = created;
         sceneRef.current = created;
-        projectRef.current = (key) => created.project(key);
+        projectRef.current = (key, capital) => created.project(key, capital);
         created.setStats(live.current.stats);
         created.setLayout(live.current.layoutOffset);
         created.setSelected(live.current.selectedKey);
@@ -206,23 +256,9 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
 
   useEffect(() => void sceneRef.current?.setStats(stats), [stats]);
   useEffect(() => void sceneRef.current?.setSelected(selectedKey), [selectedKey, mode]);
-  useEffect(() => void sceneRef.current?.setFocus(kbKey), [kbKey]);
+  useEffect(() => void sceneRef.current?.setFocus(kbKey), [kbKey, mode]);
   useEffect(() => void sceneRef.current?.setLayout(layoutOffset), [layoutOffset]);
   useEffect(() => void sceneRef.current?.setReducedMotion(reducedMotion), [reducedMotion]);
-
-  // ---- Screen-reader announcements ------------------------------------------------------------------------------
-  useEffect(() => {
-    if (!kbKey) return;
-    const info = INFO_BY_KEY.get(kbKey);
-    if (info) setAnnouncement(`${info.name}, ${ZONES[info.zone].name}. ${countText(stats.get(kbKey))}. Press Enter to select.`);
-  }, [kbKey, stats]);
-
-  useEffect(() => {
-    const info = selectedKey ? INFO_BY_KEY.get(selectedKey) : null;
-    setAnnouncement(info ? `${info.name} selected. ${countText(stats.get(info.key))}.` : 'Showing all of Nigeria.');
-    // Only announce when the selection itself changes, not when counts refresh.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedKey]);
 
   // ---- Keyboard -------------------------------------------------------------------------------------------------
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -231,23 +267,26 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
     if (dir) {
       e.preventDefault();
       const from = kbKey ?? selectedKey;
+      if (selectedKey) activate(null);
       setKbKey(from ? (nearestInDirection(geo.states, from, dir) ?? from) : 'fct');
-    } else if (e.key === 'Enter' || e.key === ' ') {
-      if (kbKey) {
-        e.preventDefault();
-        onSelect(kbKey === selectedKey ? null : kbKey);
-        setKbKey(null); // the selection itself is now the highlight; Escape deselects in one press
-      }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (!e.repeat) activate(kbKey ?? selectedKey ?? hoverKey ?? 'fct');
+    } else if (e.key === ' ') {
+      e.preventDefault();
+      onSelect(kbKey ?? hoverKey ?? selectedKey ?? 'fct');
+      setKbKey(null);
     } else if (e.key === 'Escape') {
-      if (kbKey) setKbKey(null);
-      else if (selectedKey) onSelect(null);
+      setKbKey(null);
+      activate(null);
     } else if (e.key === '+' || e.key === '=') sceneRef.current?.zoomBy(0.8);
     else if (e.key === '-') sceneRef.current?.zoomBy(1.25);
   };
 
   const hoverInfo = hoverKey || kbKey ? INFO_BY_KEY.get((kbKey ?? hoverKey)!) : undefined;
   const selectedInfo = selectedKey ? INFO_BY_KEY.get(selectedKey) : undefined;
-  const showHover = hoverInfo && hoverInfo.key !== selectedKey;
+  const showHover = !openingKey && hoverInfo && hoverInfo.key !== selectedKey;
+  const spoken = kbKey ? INFO_BY_KEY.get(kbKey) : selectedInfo;
   const ready3d = mode === 'webgl';
 
   const labelClass =
@@ -263,14 +302,17 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
       aria-label="Map of Nigeria's 36 states and the Federal Capital Territory"
       aria-describedby={descId}
       onKeyDown={onKeyDown}
+      onFocus={(e) => {
+        if (e.currentTarget === e.target && e.currentTarget.matches(':focus-visible')) setKbKey(selectedKey ?? 'fct');
+      }}
       onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setKbKey(null);
+        if (e.target === e.currentTarget) setKbKey(null);
       }}
       onPointerMove={() => kbKey && setKbKey(null)}
       className={cn('relative isolate rounded-3xl outline-none focus-visible:ring-2 focus-visible:ring-brass-400/80', className)}
     >
       <p id={descId} className="sr-only">
-        Use the arrow keys to move between states, Enter to select one, and Escape to return to the whole country. A full list of states is also available below the map.
+        Use arrow keys to move between states. Enter opens the state directory. Space previews a state. Escape resets the map. You can also choose a state below.
       </p>
 
       {geo && !posterGone && (
@@ -281,8 +323,8 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
               geo={geo}
               stats={stats}
               selectedKey={selectedKey}
-              focusKey={kbKey}
-              onSelect={onSelect}
+              focusKey={openingKey ?? kbKey ?? hoverKey}
+              onActivate={activate}
               onHover={setHoverKey}
               onProject={handleSvgProject}
               decorated={!plan.use3d || fellBack}
@@ -305,19 +347,48 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
         </p>
       )}
 
-      <div ref={hoverLabelRef} aria-hidden="true" className={cn(labelClass, 'bg-ink-950/85 ring-1 ring-white/15 backdrop-blur')}>
+      <div className={cn('pointer-events-none absolute inset-0 transition-opacity', selectedKey && 'hidden', hoverInfo && 'opacity-40')}>
+        {LANDMARKS.map(({ key, label }) => (
+          <span
+            key={key}
+            ref={(el) => {
+              if (el) landmarks.current.set(key, el);
+              else landmarks.current.delete(key);
+            }}
+            className="atlas-landmark"
+            data-place={key}
+          >
+            <Link
+              to={paths.state(key)}
+              aria-label={`Open ${label} directory`}
+              title={loaded ? `${label} · ${countText(stats.get(key))}` : label}
+              onClick={(event) => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                event.preventDefault();
+                activate(key);
+              }}
+            >
+              {label}
+            </Link>
+          </span>
+        ))}
+      </div>
+      <div ref={hoverLabelRef} aria-hidden="true" className={cn(labelClass, 'bg-ink-950/95 ring-1 ring-white/15', !showHover && 'hidden')}>
         {showHover && (
           <>
-            <span className="type-subtitle block text-[1.05rem] leading-tight">{hoverInfo.name}</span>
-            <span className="block text-[11px] text-ink-300">{ZONES[hoverInfo.zone].name}</span>
+            <span className="flex items-center justify-between gap-2 text-sm font-semibold">
+              {hoverInfo.key === 'fct' ? 'Abuja (FCT)' : hoverInfo.name}
+              <ArrowUpRight className="size-4 text-jade-300" />
+            </span>
+            <span className="block text-xs text-ink-300">{loaded ? countText(stats.get(hoverInfo.key)) : ZONES[hoverInfo.zone].name}</span>
           </>
         )}
       </div>
       <div ref={selectedLabelRef} aria-hidden="true" className={cn(labelClass, 'bg-brass-400 text-ink-950 ring-1 ring-brass-200/60')}>
         {selectedInfo && (
           <>
-            <span className="type-subtitle block text-[1.05rem] leading-tight">{selectedInfo.name}</span>
-            <span className="block text-[11px] text-ink-800">{ZONES[selectedInfo.zone].name}</span>
+            <span className="type-subtitle block text-[1.05rem] leading-tight">{selectedInfo.key === 'fct' ? 'Abuja (FCT)' : selectedInfo.name}</span>
+            <span className="block text-[11px] text-ink-800">{openingKey ? 'Opening directory…' : ZONES[selectedInfo.zone].name}</span>
           </>
         )}
       </div>
@@ -338,7 +409,8 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
             <MapButton
               label={selectedKey ? 'Back to all of Nigeria' : 'Reset view'}
               onClick={() => {
-                if (selectedKey) onSelect(null);
+                setKbKey(null);
+                activate(null);
                 sceneRef.current?.resetView();
               }}
             >
@@ -349,7 +421,9 @@ export function NigeriaAtlas({ stats, selectedKey, onSelect, layoutOffset = 0, c
       )}
 
       <div role="status" aria-live="polite" className="sr-only">
-        {announcement}
+        {spoken
+          ? `${spoken.name}, ${ZONES[spoken.zone].name}. ${loaded ? countText(stats.get(spoken.key)) + '. ' : ''}Press Enter to open the directory.`
+          : 'Showing all of Nigeria.'}
       </div>
     </div>
   );

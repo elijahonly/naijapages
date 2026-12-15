@@ -15,8 +15,11 @@ export interface AtlasRendererProps {
   selectedKey: string | null;
   /** State highlighted by keyboard or hover from outside the renderer. */
   focusKey: string | null;
-  onSelect: (key: string | null) => void;
+  onActivate: (key: string | null) => void;
   onHover: (key: string | null) => void;
   /** Pixel position of a state's label anchor inside the map container, or null when it is off-screen. */
-  onProject?: (project: (key: string) => { x: number; y: number } | null) => void;
+  onProject?: (project: AtlasProject) => void;
 }
+
+/** CSS pixels relative to the map. Capital lights and the state's label anchor can differ. */
+export type AtlasProject = (key: string, capital?: boolean) => { x: number; y: number } | null;
