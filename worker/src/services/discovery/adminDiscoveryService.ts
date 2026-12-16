@@ -8,13 +8,16 @@
  *   closure confirmation, and archive restoration without destroying historical evidence.
  */
 import { cleanEmail, cleanPhone, cleanText, safeHttpUrl, ValidationError } from '../../lib/validation';
-import type { AuthSessionUser, DiscoveryQueueBinding } from '../../types';
+import type { AuthSessionUser, Bindings, DiscoveryQueueBinding } from '../../types';
 import {
   getDiscoveryBotSettings,
   recordBusinessChangeHistory,
   updateDiscoveryBotSettings,
   type DiscoveryBotSettings,
 } from './botSettingsService';
+import { parseDiscoveryConfig } from './config';
+import { readNationalScan } from './nationalScan';
+import { resolveOsmEndpoint } from './sources/osmSource';
 import { getNationalCoverageSummary, getNigeriaStateRef } from './coverageEngine';
 import {
   createDiscoveryJob,
@@ -45,7 +48,7 @@ function auditStmt(
     .bind(crypto.randomUUID(), admin.id, admin.email, action, targetType, targetId, summary.slice(0, 500), now);
 }
 
-export async function getAdminDiscoveryOverview(db: D1Database) {
+export async function getAdminDiscoveryOverview(db: D1Database, env?: Bindings) {
   await ensureDefaultDiscoverySources(db);
   const now = Date.now();
 
@@ -90,7 +93,7 @@ export async function getAdminDiscoveryOverview(db: D1Database) {
         `SELECT
            SUM(CASE WHEN review_status = 'pending' THEN 1 ELSE 0 END) AS pending_reviews,
            SUM(CASE WHEN review_status = 'pending' AND review_reason = 'possible_duplicate' THEN 1 ELSE 0 END) AS duplicate_candidates,
-           SUM(CASE WHEN review_status = 'pending' AND review_reason IN ('suspected_closure', 'suspected_relocation', 'conflicting_data') THEN 1 ELSE 0 END) AS pending_monitoring_reviews
+           SUM(CASE WHEN review_status = 'pending' AND review_reason IN ('suspected_closure', 'suspected_relocation', 'conflicting_data', 'manual_escalation') THEN 1 ELSE 0 END) AS pending_monitoring_reviews
          FROM bot_review_queue`,
       )
       .first<{
@@ -200,10 +203,27 @@ export async function getAdminDiscoveryOverview(db: D1Database) {
     now,
   );
 
+  const scan = await readNationalScan(db);
+  const runtime = parseDiscoveryConfig(env ?? {});
+  let endpointReady = false;
+  try {
+    resolveOsmEndpoint(env ?? {});
+    endpointReady = true;
+  } catch { /* Omit both endpoint details and credentials from the UI. */ }
+  const usage = await db.prepare('SELECT calls FROM discovery_ai_usage WHERE utc_day = ?')
+    .bind(new Date(now).toISOString().slice(0, 10)).first<{ calls: number }>().catch(() => null);
   const memberListings = Number(memberCountRow?.cnt ?? 0);
   const publishedBotListings = Number(discCountsRow?.published_count ?? 0);
 
   return {
+    automation: {
+      schedulingEnabled: runtime.schedulerEnabled && Boolean(env?.DISCOVERY_QUEUE),
+      dryRun: runtime.dryRun,
+      endpointReady,
+      scan,
+      geminiConfigured: Boolean(env?.GEMINI_API_KEY?.trim()),
+      aiCallsToday: usage?.calls ?? 0,
+    },
     metrics: {
       totalAuthenticListings: memberListings + publishedBotListings,
       memberListings,
@@ -289,6 +309,9 @@ export async function listAdminReviewQueue(
   const queueRes = await db
     .prepare(
       `SELECT q.*,
+              b.name AS business_name, b.state AS business_state, b.lga AS business_lga,
+              b.website AS business_website, b.phone AS business_phone,
+              json_extract(q.evidence_refs_json, '$[0].detail') AS signal_detail,
               d.name AS candidate_name,
               d.category AS candidate_category,
               d.state AS candidate_state,
@@ -307,6 +330,7 @@ export async function listAdminReviewQueue(
               d.attribution_text AS candidate_attribution
        FROM bot_review_queue q
        LEFT JOIN discovered_businesses d ON d.id = q.discovered_business_id
+       LEFT JOIN businesses b ON b.id = q.business_id
        WHERE (? = 'all' OR q.review_status = ?)
        ORDER BY q.created_at DESC
        LIMIT ?`,
@@ -345,6 +369,12 @@ export async function listAdminReviewQueue(
       discoveredBusinessId: discId,
       businessId: row.business_id ? String(row.business_id) : null,
       reviewReason: String(row.review_reason),
+      signalDetail: row.signal_detail ? String(row.signal_detail) : null,
+      business: row.business_id ? {
+        name: String(row.business_name), state: String(row.business_state), lga: String(row.business_lga),
+        website: row.business_website ? String(row.business_website) : null,
+        phone: row.business_phone ? String(row.business_phone) : null,
+      } : null,
       confidenceScore: Number(row.confidence_score ?? 0),
       suggestedAction: String(row.suggested_action),
       reviewStatus: String(row.review_status),
@@ -388,6 +418,7 @@ export type AdminReviewAction =
   | 'merge_duplicate'
   | 'keep_separate_branch'
   | 'edit_candidate'
+  | 'dismiss_alert'
   | 'request_verification'
   | 'confirm_relocation'
   | 'confirm_closure'
@@ -447,7 +478,13 @@ export async function decideAdminReviewQueueItem(
   const note = cleanText(payload.note ?? '', 500) || null;
   const discId = item.discovered_business_id;
 
-  if (discId && payload.edits) {
+  if (item.business_id && !discId && !['request_verification', 'dismiss_alert'].includes(payload.action)) {
+    throw new ValidationError('Use the business moderation page for existing listings.', 400, 'INVALID_ACTION');
+  }
+  if (payload.action === 'dismiss_alert' && !item.business_id && item.review_reason !== 'manual_escalation') {
+    throw new ValidationError('Only verification alerts can be dismissed.', 400, 'INVALID_ACTION');
+  }
+  if (discId && payload.edits && payload.action !== 'dismiss_alert') {
     const e = payload.edits;
     const existing = await db
       .prepare('SELECT name, category, state, lga, address, phone, website, email FROM discovered_businesses WHERE id = ?')
@@ -660,12 +697,17 @@ export async function decideAdminReviewQueueItem(
       break;
     }
 
+    case 'dismiss_alert': {
+      nextQueueStatus = 'dismissed';
+      summary = `Dismissed verification alert for ${item.business_id ?? discId}`;
+      break;
+    }
     case 'request_verification': {
-      if (discId) {
+      if (discId && item.review_reason !== 'manual_escalation') {
         await db
           .prepare(
             `UPDATE discovered_businesses
-             SET lifecycle_status = 'pending_verification',
+             SET lifecycle_status = CASE WHEN lifecycle_status = 'published' THEN 'published' ELSE 'pending_verification' END,
                  verification_notes = ?,
                  updated_at = ?
              WHERE id = ?`,

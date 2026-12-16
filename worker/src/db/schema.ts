@@ -637,6 +637,11 @@ export const discoveryCoverageCells = sqliteTable(
   ],
 );
 
+export const discoveryAiUsage = sqliteTable('discovery_ai_usage', {
+  utcDay: text('utc_day').primaryKey(),
+  calls: integer('calls').notNull(),
+});
+
 export const discoveryBotSettings = sqliteTable('discovery_bot_settings', {
   id: text('id').primaryKey(),
   globalPaused: integer('global_paused', { mode: 'boolean' }).notNull().default(false),

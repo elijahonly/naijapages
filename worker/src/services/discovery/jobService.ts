@@ -431,7 +431,7 @@ export async function completeDiscoveryJob(
   db: D1Database,
   jobId: string,
   counters: Partial<DiscoveryJobCounters> = {},
-  opts: { partial?: boolean; note?: string | null; now?: number } = {},
+  opts: { partial?: boolean; note?: string | null; now?: number; nextScan?: import('./nationalScan').ScanCursor } = {},
 ): Promise<DiscoveryJobRecord> {
   const now = opts.now ?? Date.now();
   const nextStatus: DiscoveryJobStatus = opts.partial ? 'partially_completed' : 'completed';
@@ -443,6 +443,7 @@ export async function completeDiscoveryJob(
   const rejectedVal = sanitizeCounter(counters.rejectedCount);
   const duplicateVal = sanitizeCounter(counters.duplicateCount);
   const errorVal = sanitizeCounter(counters.errorCount);
+  const checkpoint = opts.nextScan ? JSON.stringify(opts.nextScan) : null;
 
   let res: D1Result;
   try {
@@ -457,6 +458,8 @@ export async function completeDiscoveryJob(
              duplicate_count = ?,
              error_count = ?,
              error_message = ?,
+             search_parameters_json = CASE WHEN ? IS NULL THEN search_parameters_json
+               ELSE json_set(search_parameters_json, '$.nextScan', json(?)) END,
              dispatch_status = 'acknowledged',
              dispatch_error = NULL,
              completed_at = CASE WHEN started_at IS NOT NULL AND ? < started_at THEN started_at ELSE ? END,
@@ -473,6 +476,8 @@ export async function completeDiscoveryJob(
         duplicateVal,
         errorVal,
         note,
+        checkpoint,
+        checkpoint,
         now,
         now,
         now,

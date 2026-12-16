@@ -17,6 +17,7 @@ import {
   validateDiscoveryUrl,
 } from '../../../lib/discoveryValidation';
 import { cleanEmail, cleanPhone, cleanText, ValidationError } from '../../../lib/validation';
+import { nigeriaStateAt } from '../nationalScan';
 import { DiscoveryJobError } from '../errors';
 import type {
   BoundingBox,
@@ -711,6 +712,7 @@ export function normalizeOsmElement(
   element: OsmRawElement,
   context: {
     country?: string;
+    nationalScan?: boolean;
     stateHint?: string | null;
     lgaHint?: string | null;
     categoryFilter?: string | null;
@@ -800,6 +802,15 @@ export function normalizeOsmElement(
     } catch {
       state = null;
     }
+  }
+
+  if (context.nationalScan) {
+    const country = cleanTagString(tags, 'addr:country', 40);
+    const mapped = nigeriaStateAt(coords.latitude, coords.longitude);
+    if (!mapped || (country && !/^(NG|NGA|Nigeria)$/i.test(country))) {
+      return { ok: false, reason: 'outside_national_boundary' };
+    }
+    state ??= mapped;
   }
 
   const lga =

@@ -232,6 +232,7 @@ export default function DiscoveryIntelligence() {
       | 'merge_duplicate'
       | 'keep_separate_branch'
       | 'edit_candidate'
+      | 'dismiss_alert'
       | 'request_verification'
       | 'confirm_relocation'
       | 'confirm_closure'
@@ -424,6 +425,15 @@ export default function DiscoveryIntelligence() {
   };
 
   const m = overview.data.metrics;
+  const automation = overview.data.automation;
+  const scan = automation?.scan;
+  const settings = overview.data.settings;
+  const schedulerStatus = !automation?.schedulingEnabled ? 'Scheduler disabled'
+    : settings.globalPaused ? 'Paused' : automation.dryRun ? 'Dry run' : null;
+  const scanStatus = schedulerStatus ?? (settings.discoveryPaused ? 'Paused'
+    : !automation?.endpointReady ? 'Set OSM_OVERPASS_URL in Cloudflare'
+    : !approvedSources.some(source => source.id === 'openstreetmap_overpass') ? 'Awaiting source approval'
+    : scan?.lastStatus ? formatStatusLabel(scan.lastStatus) : 'Ready for the next run');
   const cov = overview.data.coverage;
 
   return (
@@ -501,6 +511,37 @@ export default function DiscoveryIntelligence() {
             <Spinner label="Loading national discovery intelligence…" />
           ) : (
             <>
+              {automation && scan && (
+                <Card className="grid gap-5 p-5 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                  <div>
+                    <h3 className="font-bold">National discovery · Hourly</h3>
+                    <p className="mt-1 break-words">{scanStatus}</p>
+                    <progress aria-label="Map areas completed" max={scan.totalCells}
+                      value={scan.cursor.cell} className="mt-2 h-2 w-full accent-emerald-600" />
+                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      Pass {scan.cursor.cycle} · Area {scan.cursor.cell + 1} of {scan.totalCells}
+                      {scan.cursor.after && ` · After ${scan.cursor.after.type} ${scan.cursor.after.id}`}
+                    </p>
+                  </div>
+                  <div>
+                    <h3 className="font-bold">Verification · Every 10 minutes</h3>
+                    <p className="mt-1">{schedulerStatus ?? (settings.monitoringPaused ? 'Paused'
+                      : `Up to ${settings.dailyMonitoringLimit} checks per day`)}</p>
+                    <p className="mt-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      {(m.monitoringChecksCompleted ?? 0).toLocaleString()} checks completed · {(m.monitoringChecksDue ?? 0).toLocaleString()} due
+                    </p>
+                  </div>
+                  <div>
+                    <h3 className="font-bold">Gemini review assistance</h3>
+                    <p className="mt-1">{!automation.geminiConfigured ? 'No Worker secret configured'
+                      : !settings.aiExtractionEnabled || !settings.aiDailyBudgetCalls ? 'Off' : 'Configured'}</p>
+                    <p className="mt-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      {automation.aiCallsToday} of {settings.aiDailyBudgetCalls} daily calls used · Resets at 01:00 WAT
+                    </p>
+                  </div>
+                </Card>
+              )}
+
               {/* High-signal KPI strip (flat 1px borders, tabular numerals) */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 <Card className="p-4">
@@ -750,8 +791,14 @@ export default function DiscoveryIntelligence() {
                           </span>
                         </div>
                         <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                          {cand?.name || `Task ${item.id}`}
+                          {cand?.name || item.business?.name || `Task ${item.id}`}
                         </h3>
+                        {item.business && (
+                          <p className="text-xs break-words">
+                            {[item.business.lga, item.business.state, item.business.phone, item.business.website].filter(Boolean).join(' · ')}
+                          </p>
+                        )}
+                        {item.signalDetail && <p className="text-sm break-words">{item.signalDetail}</p>}
                         {cand && (
                           <p className="text-xs text-slate-500 dark:text-slate-400">
                             {cand.category || 'Uncategorized'} · {cand.lga ? `${cand.lga}, ` : ''}
@@ -963,6 +1010,19 @@ export default function DiscoveryIntelligence() {
 
                     {/* Action buttons */}
                     <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      {item.businessId || item.reviewReason === 'manual_escalation' ? (
+                        <>
+                          <Btn size="xs" variant="outline" loading={busyId === item.id}
+                            onClick={() => handleReviewDecision(item, 'request_verification')}>
+                            Move to review
+                          </Btn>
+                          <Btn size="xs" variant="ghost" loading={busyId === item.id}
+                            onClick={() => handleReviewDecision(item, 'dismiss_alert')}>
+                            Dismiss alert
+                          </Btn>
+                        </>
+                      ) : (
+                        <>
                       <Btn
                         size="xs"
                         variant="primary"
@@ -1038,6 +1098,8 @@ export default function DiscoveryIntelligence() {
                         >
                           Restore Archived
                         </Btn>
+                      )}
+                        </>
                       )}
                     </div>
                   </Card>
@@ -1299,7 +1361,7 @@ export default function DiscoveryIntelligence() {
                             {job.id} ({job.jobType}, attempt {job.attempts})
                           </p>
                           {job.errorMessage && (
-                            <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5 max-w-md truncate">
+                            <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5 max-w-md break-words">
                               {job.errorMessage}
                             </p>
                           )}
@@ -1357,7 +1419,7 @@ export default function DiscoveryIntelligence() {
               <EmptyState
                 icon={<Activity size={22} />}
                 title="No businesses currently under automated monitoring"
-                hint="Published discovered listings are automatically enrolled in tiered periodic health checks."
+                hint="The verification schedule picks up published discoveries and approved directory listings."
               />
             ) : (
               <div className="overflow-x-auto">
@@ -1383,7 +1445,7 @@ export default function DiscoveryIntelligence() {
                             {row.state} · Tier: {row.monitoringTier} ({row.checkIntervalDays}d)
                           </p>
                           {row.monitoringNotes && (
-                            <p className="text-[11px] text-slate-400 mt-0.5 max-w-md truncate">
+                            <p className="text-[11px] text-slate-400 mt-0.5 max-w-md break-words">
                               {row.monitoringNotes}
                             </p>
                           )}
@@ -1554,8 +1616,8 @@ export default function DiscoveryIntelligence() {
               <Toggle
                 checked={activeSettings.aiExtractionEnabled}
                 onChange={(v) => setSettingsDraft({ ...activeSettings, aiExtractionEnabled: v })}
-                label="Enable Optional Structured AI Extraction Assist"
-                description="Disabled by default. Deterministic rules handle 95%+ of extraction; AI never fabricates missing fields."
+                label="Ask Gemini to flag ambiguous website notices"
+                description="Requires GEMINI_API_KEY in Cloudflare. Shares short public website excerpts for human review. Set the daily limit to zero to stop calls."
               />
             </div>
 
@@ -1576,11 +1638,11 @@ export default function DiscoveryIntelligence() {
                 />
               </Field>
 
-              <Field label="Daily Monitoring Check Limit (1–500)">
+              <Field label="Daily Monitoring Check Limit (1–720)">
                 <input
                   type="number"
                   min={1}
-                  max={500}
+                  max={720}
                   className={inputCls}
                   value={activeSettings.dailyMonitoringLimit}
                   onChange={(e) =>

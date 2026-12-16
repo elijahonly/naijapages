@@ -36,7 +36,7 @@ export interface Bindings {
   REQUIRE_VERIFIED_EMAIL?: string;
   R2_PUBLIC_BASE_URL?: string;
 
-  // Business discovery feature controls (safe disabled defaults in wrangler.toml)
+  // Business discovery feature controls (disabled unless explicitly enabled)
   DISCOVERY_ENABLED?: string;
   DISCOVERY_SCHEDULER_ENABLED?: string;
   DISCOVERY_DRY_RUN?: string;
@@ -52,6 +52,8 @@ export interface Bindings {
   OSM_MAX_RESPONSE_BYTES?: string;
 
   // Worker secrets (set via .dev.vars locally or `wrangler secret put` in Cloudflare)
+  GEMINI_API_KEY?: string;
+  GEMINI_MODEL?: string;
   BETTER_AUTH_SECRET?: string;
   BETTER_AUTH_URL?: string;
   GOOGLE_CLIENT_ID?: string;

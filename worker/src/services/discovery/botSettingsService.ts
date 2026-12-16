@@ -81,7 +81,7 @@ export async function getDiscoveryBotSettings(db: D1Database): Promise<Discovery
       closureConfirmThreshold: Number(row.closure_confirm_threshold) || 3,
       monitoringDefaultDays: Number(row.monitoring_default_days) || 30,
       aiExtractionEnabled: Boolean(row.ai_extraction_enabled),
-      aiDailyBudgetCalls: Number(row.ai_daily_budget_calls) || 50,
+      aiDailyBudgetCalls: Number(row.ai_daily_budget_calls ?? 0),
       updatedBy: row.updated_by,
       updatedAt: Number(row.updated_at) || 0,
     };
@@ -104,7 +104,7 @@ export async function updateDiscoveryBotSettings(
     monitoringPaused: patch.monitoringPaused ?? current.monitoringPaused,
     dailyJobLimit: Math.min(500, Math.max(1, Math.trunc(patch.dailyJobLimit ?? current.dailyJobLimit))),
     dailyMonitoringLimit: Math.min(
-      500,
+      720,
       Math.max(1, Math.trunc(patch.dailyMonitoringLimit ?? current.dailyMonitoringLimit)),
     ),
     maxBatchSize: Math.min(500, Math.max(1, Math.trunc(patch.maxBatchSize ?? current.maxBatchSize))),

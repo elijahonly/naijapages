@@ -580,6 +580,19 @@ export interface DiscoveryBotSettingsRow {
 }
 
 export interface DiscoveryOverviewPayload {
+  automation?: {
+    schedulingEnabled: boolean;
+    dryRun: boolean;
+    endpointReady: boolean;
+    scan: {
+      cursor: { cycle: number; cell: number; after: { type: string; id: number } | null };
+      totalCells: number;
+      lastStatus: string | null;
+      lastRun: number | null;
+    };
+    geminiConfigured: boolean;
+    aiCallsToday: number;
+  };
   metrics: {
     totalAuthenticListings: number;
     memberListings: number;
@@ -605,6 +618,7 @@ export interface DiscoveryOverviewPayload {
     totalEvidenceRecords?: number;
     businessesMonitored?: number;
     monitoringChecksDue?: number;
+    monitoringChecksCompleted?: number;
     relocationAlerts?: number;
     cellsInCooldown?: number;
   };
@@ -635,6 +649,8 @@ export interface DiscoveryOverviewPayload {
 }
 
 export interface DiscoveryReviewQueueRow {
+  signalDetail?: string | null;
+  business?: { name: string; state: string; lga: string; phone: string | null; website: string | null } | null;
   id: string;
   discoveredBusinessId: string | null;
   businessId: string | null;
@@ -763,6 +779,7 @@ export const decideDiscoveryReviewItem = async (
       | 'merge_duplicate'
       | 'keep_separate_branch'
       | 'edit_candidate'
+      | 'dismiss_alert'
       | 'request_verification'
       | 'confirm_relocation'
       | 'confirm_closure'

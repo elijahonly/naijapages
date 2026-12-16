@@ -10,6 +10,8 @@ import { v1Routes } from './routes/v1';
 import {
   handleDiscoveryQueueBatch,
   handleDiscoveryScheduled,
+  DISCOVERY_CRON,
+  MONITORING_CRON,
 } from './services/discovery';
 import { syncVerifiedDirectoryStep } from './services/seedSyncService';
 import type { AppEnv, Bindings, DiscoveryQueueMessage } from './types';
@@ -65,12 +67,15 @@ const worker: ExportedHandler<Bindings, DiscoveryQueueMessage> = {
     await handleDiscoveryQueueBatch(batch, env, ctx);
   },
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(
-      Promise.allSettled([
-        syncVerifiedDirectoryStep(env, 18),
-        handleDiscoveryScheduled(controller, env, ctx),
-      ]),
-    );
+    const tasks: Promise<unknown>[] = [handleDiscoveryScheduled(controller, env, ctx)];
+    // Keep the existing daily directory sync at 01:00 UTC on the hourly clock.
+    if (controller.cron !== MONITORING_CRON &&
+        (controller.cron !== DISCOVERY_CRON || new Date(controller.scheduledTime).getUTCHours() === 1)) {
+      tasks.push(syncVerifiedDirectoryStep(env, 18).catch(() => {
+        console.warn('[seed] Directory sync failed. Check the D1 migrations and seed assets.');
+      }));
+    }
+    ctx.waitUntil(Promise.all(tasks));
   },
 };
 
