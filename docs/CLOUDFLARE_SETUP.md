@@ -142,6 +142,10 @@ Never commit these values to git or `wrangler.toml`:
 - `RESEND_API_KEY`
 - `EMAIL_FROM`
 - `BOOTSTRAP_ADMIN_EMAIL`
+- `OSM_OVERPASS_URL` for nationwide discovery, using a self-hosted or authorised service that permits systematic scans
+- `GEMINI_API_KEY` for optional review assistance, with a separate switch and daily call limit under Business Intelligence
+
+[Production bot setup](business-discovery/architecture-and-operations.md#production-setup) covers migration 0007, live verification, source permission, the two schedules and pausing.
 
 ### Frontend Vite Variables (`.env.example`)
 - `VITE_API_BASE_URL`: Worker API origin when running Vite (`:3000`) separately from Wrangler (`:8787`)

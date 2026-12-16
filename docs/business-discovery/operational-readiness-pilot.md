@@ -4,7 +4,7 @@ This runbook takes the discovery system from code present to a controlled pilot.
 
 ## Current safe defaults
 
-The production and top-level wrangler.toml settings keep discovery disabled, scheduling disabled, and dry-run enabled. The Overpass endpoint is unset. Source records are created as pending_review and disabled. These are intentional safety gates.
+Development and the top-level fallback keep discovery disabled and dry run enabled. [Explicit production](architecture-and-operations.md#production-setup) enables verification and schedules discovery. The latter requires an approved source and a permitted endpoint. For a manual pilot, disable the production scheduler before deployment or use staging.
 
 ## 0. CI and release gates
 
@@ -73,7 +73,7 @@ Emergency response:
 
 ## 5. Nationwide activation checklist
 
-Do not enable the 02:00 WAT cron until all boxes are independently confirmed:
+Check these items before enabling the national source.
 
 - [ ] Production D1 migrations complete and verified
 - [ ] Production queues and DLQ exist and have correct bindings
@@ -86,4 +86,4 @@ Do not enable the 02:00 WAT cron until all boxes are independently confirmed:
 - [ ] CI green on the release commit
 - [ ] Explicit release approval recorded
 
-Only then should the production discovery master switch and scheduler be enabled, and only with a staged cap. Increase coverage gradually while observing queue, source health, review workload, and cost. The cron is 0 1 * * * UTC (02:00 Africa/Lagos).
+Increase coverage gradually while observing queue health, source health, review workload and cost.

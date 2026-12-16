@@ -20,7 +20,7 @@ Separate queues isolate development from production so test runs never touch liv
 
 ## 2. Wrangler Configuration (`wrangler.toml`)
 
-### Production (`[env.production]` and top-level fallback)
+### Production (`[env.production]`)
 ```toml
 [[env.production.queues.producers]]
 binding = "DISCOVERY_QUEUE"
@@ -28,16 +28,16 @@ queue = "naijapages-discovery"
 
 [[env.production.queues.consumers]]
 queue = "naijapages-discovery"
-max_batch_size = 5
+max_batch_size = 1
 max_batch_timeout = 15
 max_retries = 3
 retry_delay = 60
 dead_letter_queue = "naijapages-discovery-dlq"
 max_concurrency = 2
 
-# 01:00 UTC = 02:00 Africa/Lagos (WAT, UTC+1 year-round; Nigeria has no DST).
+# Hourly discovery and separate verification runs.
 [env.production.triggers]
-crons = ["0 1 * * *"]
+crons = ["0 * * * *", "5,15,25,35,45,55 * * * *"]
 ```
 
 ### Development (`[env.development]`)
@@ -62,7 +62,7 @@ crons = ["0 1 * * *"]
 ### Cron Timezone Note (UTC vs Africa/Lagos)
 Cloudflare Cron Triggers **always execute in UTC**. Nigeria observes West Africa Time (**WAT = UTC+1**) year-round with no Daylight Saving Time. Therefore:
 
-- **`0 1 * * *`** (01:00 UTC) executes reliably at **02:00 Africa/Lagos** every day.
+- The daily development schedule is the combined pilot. Production preserves the catalogue sync at 02:00 WAT.
 
 ---
 
@@ -91,7 +91,7 @@ npx wrangler queues list
 
 ## 4. Feature Flags & Disabling / Pausing Discovery
 
-All discovery automation is **disabled by default** in `wrangler.toml` so deploying the Worker never starts discovery accidentally:
+The table applies to development and the unflagged fallback. The [explicit production environment](architecture-and-operations.md#production-setup) enables scheduling and processing with dry run off.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

@@ -2,6 +2,8 @@
 
 This document describes NaijaPages' first authentic external business discovery connector using **OpenStreetMap (OSM)** via an Overpass-compatible endpoint.
 
+> For the current national schedule and page checkpoints, see [Production setup](architecture-and-operations.md#production-setup). This page describes the earlier manual pilot.
+
 > **Important boundary:** Phase 3 stores discovered OSM features strictly as **unverified candidates** in `discovered_businesses` and append-only provenance rows in `business_evidence`. It **never** auto-publishes into the public `businesses` table, never awards verified badges, and never runs nationwide automated scans.
 
 ---

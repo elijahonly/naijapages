@@ -13,8 +13,10 @@ import {
   extractStructuredFieldsFromText,
   normalizeNigerianPhone,
   safeExternalFetch,
+  sanitizeUntrustedSourceText,
   validateSafeExternalFetchUrl,
 } from './normalization';
+import type { ReviewAssist } from './gemini';
 import { recordBusinessChangeHistory } from './botSettingsService';
 
 export type MonitoringHealthStatus =
@@ -29,6 +31,7 @@ export type MonitoringHealthStatus =
 export interface MonitoringSignalInput {
   kind:
     | 'check_passed'
+    | 'insufficient_evidence'
     | 'website_unreachable'
     | 'website_closure_notice'
     | 'website_relocation_notice'
@@ -63,7 +66,7 @@ export interface MonitoringTransitionResult {
     | 'archived';
   nextCheckDelayDays: number;
   shouldCreateReviewTask: boolean;
-  reviewReason: 'suspected_closure' | 'suspected_relocation' | 'conflicting_data' | null;
+  reviewReason: 'suspected_closure' | 'suspected_relocation' | 'conflicting_data' | 'manual_escalation' | null;
   suggestedAction: 'archive_closed' | 'update_location' | 'request_verification' | null;
   closureConfirmed: boolean;
   explanation: string;
@@ -102,7 +105,20 @@ export function evaluateMonitoringTransition(
       reviewReason: null,
       suggestedAction: null,
       closureConfirmed: false,
-      explanation: 'Monitoring check succeeded; listing remains healthy and active.',
+      explanation: signal.detail,
+    };
+  }
+
+  if (signal.kind === 'insufficient_evidence') {
+    return {
+      nextHealthStatus: current.healthStatus === 'healthy' ? 'watch' : current.healthStatus,
+      nextLifecycleStatus: 'potentially_outdated',
+      nextCheckDelayDays: current.checkIntervalDays,
+      shouldCreateReviewTask: true,
+      reviewReason: 'manual_escalation',
+      suggestedAction: 'request_verification',
+      closureConfirmed: false,
+      explanation: signal.detail,
     };
   }
 
@@ -182,7 +198,8 @@ export function evaluateMonitoringTransition(
 
   // 5. Explicit closure notice or corroborated closure signal
   const nextClosureSignals = current.closureSignalCount + 1;
-  if (nextClosureSignals >= threshold) {
+  // A website is a single source even if the wording changes over time.
+  if (signal.kind === 'corroborated_closure' && nextClosureSignals >= threshold) {
     return {
       nextHealthStatus: 'archived',
       nextLifecycleStatus: 'archived',
@@ -207,7 +224,17 @@ export function evaluateMonitoringTransition(
   };
 }
 
+// Social profiles, link hubs, shorteners and mapping services are not
+// business-operated websites. Apply this check to redirects as well.
+const thirdPartyHosts = [
+  'google.com', 'google.com.ng', 'maps.app.goo.gl', 'goo.gl', 'g.page', 'google.ng',
+  'instagram.com', 'facebook.com', 'fb.com', 'fb.me', 'x.com', 'twitter.com',
+  'linkedin.com', 't.me', 'telegram.me', 'linktr.ee', 'wa.me', 'whatsapp.com',
+  'tiktok.com', 'youtube.com', 'youtu.be', 'behance.net', 'bit.ly', 'forms.gle',
+];
+
 export interface WebsiteMonitoringProbeResult {
+  publicText?: string;
   reachable: boolean;
   statusCode: number | null;
   closureNoticeDetected: boolean;
@@ -226,10 +253,18 @@ export async function probeBusinessWebsite(
   options: { fetchImpl?: typeof fetch; userAgent?: string } = {},
 ): Promise<WebsiteMonitoringProbeResult> {
   const safeUrl = validateSafeExternalFetchUrl(websiteUrl);
+  let excluded = false;
 
   try {
     const res = await safeExternalFetch(safeUrl, {
-      fetchImpl: options.fetchImpl,
+      fetchImpl: async (input, init) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        const host = url.hostname.toLowerCase().replace(/\.$/, '');
+        excluded = thirdPartyHosts.some(domain => host === domain || host.endsWith('.' + domain)) ||
+          /(^|\.)google\.[a-z.]+$/.test(host) || Boolean(url.port);
+        if (excluded) throw new Error('This URL requires manual verification.');
+        return (options.fetchImpl ?? fetch)(input, init);
+      },
       headers: {
         'User-Agent': options.userAgent ?? 'NaijaPagesMonitor/1.0 (+https://naijapages.com.ng)',
         Accept: 'text/html, text/plain',
@@ -253,6 +288,7 @@ export async function probeBusinessWebsite(
 
     const extracted = extractStructuredFieldsFromText(res.bodyText);
     return {
+      publicText: sanitizeUntrustedSourceText(res.bodyText, 8000),
       reachable: true,
       statusCode: res.status,
       closureNoticeDetected: extracted.closureNoticeDetected,
@@ -268,7 +304,7 @@ export async function probeBusinessWebsite(
       closureNoticeDetected: false,
       relocationNoticeDetected: false,
       extractedPhones: [],
-      detectedSignals: ['network_unreachable'],
+      detectedSignals: [excluded ? 'excluded_website' : 'network_unreachable'],
       errorMessage: err instanceof Error ? err.message : 'Website probe failed.',
     };
   }
@@ -437,7 +473,7 @@ export async function applyMonitoringSignalToD1(
     .prepare(
       `UPDATE business_monitoring
        SET health_status = ?,
-           last_verified_at = ?,
+           last_verified_at = CASE WHEN ? = 'check_passed' THEN ? ELSE last_verified_at END,
            next_check_at = ?,
            verification_attempts = ?,
            failed_checks = ?,
@@ -451,6 +487,7 @@ export async function applyMonitoringSignalToD1(
     )
     .bind(
       effectiveTransition.nextHealthStatus,
+      signal.kind,
       now,
       nextCheckAt,
       nextAttempts,
@@ -472,11 +509,7 @@ export async function applyMonitoringSignalToD1(
     // Temporary outages (`watch`), unconfirmed investigations (`under_investigation`),
     // and unverified relocation notices (`relocated`) keep the listing published while
     // `business_monitoring.health_status` and `bot_review_queue` track the investigation.
-    const discoveredLifecycleUpdate = effectiveTransition.closureConfirmed
-      ? 'archived'
-      : effectiveTransition.nextLifecycleStatus === 'published'
-        ? 'published'
-        : null;
+    const discoveredLifecycleUpdate = effectiveTransition.closureConfirmed ? 'archived' : null;
     await db
       .prepare(
         `UPDATE discovered_businesses
@@ -519,7 +552,7 @@ export async function applyMonitoringSignalToD1(
     const existingTask = await db
       .prepare(
         `SELECT id FROM bot_review_queue
-         WHERE review_status = 'pending'
+         WHERE review_status IN ('pending', 'in_review')
            AND review_reason = ?
            AND (discovered_business_id = ? OR business_id = ?)`,
       )
@@ -554,6 +587,41 @@ export async function applyMonitoringSignalToD1(
   }
 
   return effectiveTransition;
+}
+
+// Use the monitoring table's unique indexes as durable per-listing checkpoints.
+// Newly published, seed and member businesses can all join on a later run.
+export async function enrollPublicListings(db: D1Database, limit: number, days: number, now: number) {
+  const sources = [
+    ['discovered_business_id', 'discovered_businesses',
+      "b.review_status = 'approved' AND b.lifecycle_status = 'published' AND b.published_business_id IS NULL"],
+    ['business_id', 'businesses', "b.status = 'approved'"],
+  ] as const;
+  for (const [key, table, eligible] of sources) {
+    await db.prepare(
+      `INSERT OR IGNORE INTO business_monitoring
+        (id, ${key}, health_status, check_interval_days, next_check_at, last_known_status, created_at, updated_at)
+       SELECT 'mon_' || lower(hex(randomblob(16))), b.id, 'watch', ?, ?, 'awaiting_check', ?, ?
+       FROM ${table} b
+       WHERE ${eligible} AND NOT EXISTS
+         (SELECT 1 FROM business_monitoring m WHERE m.${key} = b.id)
+       ORDER BY b.created_at, b.id LIMIT ?`,
+    ).bind(days, now, now, now, limit).run();
+  }
+}
+
+const publicListing = `((m.business_id IS NOT NULL AND b.status = 'approved') OR
+  (m.discovered_business_id IS NOT NULL AND d.review_status = 'approved'
+   AND d.lifecycle_status = 'published' AND d.published_business_id IS NULL))`;
+
+export async function canCheckListing(db: D1Database, id: string, jobId: string, now: number) {
+  return Boolean(await db.prepare(
+    `SELECT m.id FROM business_monitoring m
+     LEFT JOIN businesses b ON b.id = m.business_id
+     LEFT JOIN discovered_businesses d ON d.id = m.discovered_business_id
+     WHERE m.id = ? AND m.last_dispatch_job_id = ? AND m.next_check_at <= ?
+       AND m.health_status NOT IN ('archived', 'confirmed_closed') AND ${publicListing}`,
+  ).bind(id, jobId, now).first());
 }
 
 export interface DueMonitoringRecord {
@@ -594,13 +662,17 @@ export async function selectDueMonitoringRecords(
                 m.health_status, m.next_check_at
          FROM business_monitoring m
          LEFT JOIN discovered_businesses d ON d.id = m.discovered_business_id
-         WHERE m.health_status NOT IN ('archived', 'confirmed_closed')
+         LEFT JOIN businesses b ON b.id = m.business_id
+         WHERE ${publicListing}
+           AND NOT EXISTS (SELECT 1 FROM discovery_jobs j WHERE j.monitoring_record_id = m.id
+                           AND (j.status IN ('queued', 'running') OR j.created_at >= ?))
+           AND m.health_status NOT IN ('archived', 'confirmed_closed')
            AND m.next_check_at <= ?
            AND (m.check_in_progress_until IS NULL OR m.check_in_progress_until <= ?)
-         ORDER BY m.next_check_at ASC
+         ORDER BY m.next_check_at ASC, m.id ASC
          LIMIT ?`,
       )
-      .bind(now, now, limit)
+      .bind(Math.floor(now / 86_400_000) * 86_400_000, now, now, limit)
       .all<{
         id: string;
         discovered_business_id: string | null;
@@ -664,6 +736,7 @@ export async function executeMonitoringCheck(
   monitoringId: string,
   opts: {
     fetchImpl?: typeof fetch;
+    assist?: ReviewAssist;
     userAgent?: string;
     closureConfirmThreshold?: number;
     now?: number;
@@ -677,6 +750,7 @@ export async function executeMonitoringCheck(
                 d.source_id, d.source_record_id, d.website AS disc_website,
                 d.phone AS disc_phone, d.normalized_phone AS disc_norm_phone,
                 d.attribution_text AS disc_attribution,
+                COALESCE(d.name, b.name) AS listing_name,
                 b.website AS biz_website, b.phone AS biz_phone
          FROM business_monitoring m
          LEFT JOIN discovered_businesses d ON d.id = m.discovered_business_id
@@ -695,6 +769,7 @@ export async function executeMonitoringCheck(
         disc_phone: string | null;
         disc_norm_phone: string | null;
         disc_attribution: string | null;
+        listing_name: string;
         biz_website: string | null;
         biz_phone: string | null;
       }>();
@@ -714,8 +789,8 @@ export async function executeMonitoringCheck(
 
     if (!websiteUrl) {
       signal = {
-        kind: 'check_passed',
-        detail: 'Periodic liveness schedule check (no public website URL configured to probe).',
+        kind: 'insufficient_evidence',
+        detail: 'No website is listed. Confirm with the owner or another independent source.',
         now,
       };
       evidenceValue = 'no_website_configured';
@@ -739,13 +814,16 @@ export async function executeMonitoringCheck(
         };
       }
 
-      if (probe.closureNoticeDetected) {
+      if (probe.detectedSignals.some(kind => ['unsafe_or_invalid_url', 'excluded_website'].includes(kind))) {
+        signal = {
+          kind: 'insufficient_evidence',
+          detail: 'The listed link is unsuitable for automatic checks. Confirm the business independently.',
+          now,
+        };
+      } else if (probe.reachable && probe.closureNoticeDetected) {
         signal = {
           kind: 'website_closure_notice',
-          detail:
-            probe.statusCode === 410
-              ? `Website returned HTTP 410 Gone (${websiteUrl})`
-              : `Explicit permanent closure notice detected on website (${probe.detectedSignals.join(', ')})`,
+          detail: `Possible closure notice detected on website (${probe.detectedSignals.join(', ')})`,
           sourceUrl: websiteUrl,
           now,
         };
@@ -781,12 +859,25 @@ export async function executeMonitoringCheck(
             now,
           };
         } else {
-          signal = {
-            kind: 'check_passed',
-            detail: `Website reachable (HTTP ${probe.statusCode ?? 200}); listing signals consistent.`,
-            sourceUrl: websiteUrl,
-            now,
-          };
+          const text = probe.publicText ?? '';
+          const assistNote = await opts.assist?.(text);
+          const words = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+          const name = words(record.listing_name);
+          const nameMatch = name.length >= 4 && (' ' + words(text) + ' ').includes(' ' + name + ' ');
+          const phoneMatch = existingPhoneE164 && observedE164s.includes(existingPhoneE164);
+          if (assistNote || (!nameMatch && !phoneMatch)) {
+            signal = {
+              kind: 'insufficient_evidence',
+              detail: assistNote ?? 'Website responded without a matching business name or phone. Verify manually.',
+              sourceUrl: websiteUrl, now,
+            };
+          } else {
+            signal = {
+              kind: 'check_passed',
+              detail: `Public website matches the listed ${phoneMatch ? 'phone' : 'name'}. Trading status remains unconfirmed.`,
+              sourceUrl: websiteUrl, now,
+            };
+          }
         }
       }
 
@@ -802,7 +893,7 @@ export async function executeMonitoringCheck(
     }
 
     let evidenceId: string | null = null;
-    if (record.discovered_business_id && record.source_id) {
+    if (signal.sourceUrl && record.discovered_business_id && record.source_id) {
       evidenceId = `bev_${crypto.randomUUID()}`;
       await db
         .prepare(

@@ -19,6 +19,7 @@
 import { validateDiscoveryUrl } from '../../../lib/discoveryValidation';
 import type { Bindings } from '../../../types';
 import { classifyDiscoveryError, DiscoveryJobError } from '../errors';
+import { advanceScan, scanSelectors, type ScanCursor } from '../nationalScan';
 import { validateSafeExternalFetchUrl } from '../normalization';
 import {
   normalizeOsmElement,
@@ -136,7 +137,7 @@ export function parseRetryAfterHeader(raw: string | null, nowMs: number = Date.n
  */
 export function buildOverpassQuery(
   request: DiscoveryQueryRequest,
-  opts: { timeoutSeconds?: number; maxSizeBytes?: number } = {},
+  opts: { timeoutSeconds?: number; maxSizeBytes?: number; scan?: ScanCursor } = {},
 ): string {
   const { south, west, north, east } = request.bbox;
   const timeoutSec = Math.min(30, Math.max(5, Math.trunc(opts.timeoutSeconds ?? 15)));
@@ -144,25 +145,26 @@ export function buildOverpassQuery(
     10 * 1024 * 1024,
     Math.max(256 * 1024, Math.trunc(opts.maxSizeBytes ?? DEFAULT_OSM_MAX_RESPONSE_BYTES)),
   );
-  // Overpass `out center tags meta <limit>` returns element metadata, tags, and center coordinates
-  // for ways/relations while capping output count server-side.
   const serverLimit = Math.min(500, Math.max(1, request.maxResults));
   const bboxStr = `${south.toFixed(6)},${west.toFixed(6)},${north.toFixed(6)},${east.toFixed(6)}`;
 
+  const filters = [
+    '["shop"]["name"]',
+    '["amenity"]["name"]',
+    '["office"]["name"]',
+    '["craft"]["name"]',
+    '["tourism"]["name"]',
+    '["healthcare"]["name"]',
+    '["leisure"]["name"]',
+    '["industrial"]["name"]',
+    '["building"~"^(hotel|hospital|clinic|school|college|university|kindergarten|supermarket|retail|kiosk|commercial|office|industrial|warehouse|service|bakehouse|restaurant)$"]["name"]',
+  ];
   return [
     `[out:json][timeout:${timeoutSec}][maxsize:${maxSizeBytes}][bbox:${bboxStr}];`,
     '(',
-    '  nwr["shop"]["name"];',
-    '  nwr["amenity"]["name"];',
-    '  nwr["office"]["name"];',
-    '  nwr["craft"]["name"];',
-    '  nwr["tourism"]["name"];',
-    '  nwr["healthcare"]["name"];',
-    '  nwr["leisure"]["name"];',
-    '  nwr["industrial"]["name"];',
-    '  nwr["building"~"^(hotel|hospital|clinic|school|college|university|kindergarten|supermarket|retail|kiosk|commercial|office|industrial|warehouse|service|bakehouse|restaurant)$"]["name"];',
+    ...scanSelectors(filters, opts.scan?.after ?? null),
     ');',
-    `out center tags meta ${serverLimit};`,
+    opts.scan ? `out body center asc ${serverLimit};` : `out center tags meta ${serverLimit};`,
   ].join('\n');
 }
 
@@ -314,6 +316,12 @@ export function parseOverpassResponseJson(rawText: string): ParsedOverpassPayloa
   }
 
   const obj = parsed as Record<string, unknown>;
+  if (obj.remark) {
+    // Overpass can return HTTP 200 plus a partial elements array on timeout.
+    throw new DiscoveryJobError('Overpass reported an incomplete response.', {
+      kind: 'transient', code: 'OSM_INCOMPLETE_RESPONSE',
+    });
+  }
   if (!Array.isArray(obj.elements)) {
     throw new DiscoveryJobError('Overpass response is missing the `elements` array.', {
       kind: 'permanent',
@@ -434,10 +442,12 @@ export class OsmDiscoverySourceAdapter implements DiscoverySourceAdapter {
     const overpassQl = buildOverpassQuery(request, {
       timeoutSeconds: Math.max(5, Math.floor(timeoutMs / 1000) - 2),
       maxSizeBytes: maxResponseBytes,
+      scan: opts.scan,
     });
     const cacheKey = buildCacheKey(endpoint, overpassQl);
 
     let rawText: string | null = null;
+    let payload: ParsedOverpassPayload | undefined;
     let cached = false;
 
     if (!opts.skipCache && env.RATE_LIMIT_KV) {
@@ -500,6 +510,7 @@ export class OsmDiscoverySourceAdapter implements DiscoverySourceAdapter {
 
         rawText = await readBoundedResponseText(response, maxResponseBytes);
 
+        payload = parseOverpassResponseJson(rawText);
         // Cache valid small responses briefly to avoid repeating identical Overpass queries.
         if (env.RATE_LIMIT_KV && rawText.length <= 512 * 1024) {
           await env.RATE_LIMIT_KV.put(cacheKey, rawText, {
@@ -529,8 +540,11 @@ export class OsmDiscoverySourceAdapter implements DiscoverySourceAdapter {
       }
     }
 
-    const parsed = parseOverpassResponseJson(rawText);
+    const parsed = payload ?? parseOverpassResponseJson(rawText);
 
+    const nextScan = opts.scan
+      ? advanceScan(opts.scan, parsed.elements, request.maxResults)
+      : undefined;
     const candidates: NormalizedDiscoveredCandidate[] = [];
     const seenIds = new Set<string>();
     const rejectionReasons: Record<string, number> = {};
@@ -545,6 +559,7 @@ export class OsmDiscoverySourceAdapter implements DiscoverySourceAdapter {
 
       const norm = normalizeOsmElement(element, {
         country: request.country,
+        nationalScan: Boolean(opts.scan),
         stateHint: request.state,
         lgaHint: request.lga,
         categoryFilter: request.category,
@@ -572,6 +587,7 @@ export class OsmDiscoverySourceAdapter implements DiscoverySourceAdapter {
       endpoint,
       retrievedAt: now,
       sourceDataTimestamp: parsed.sourceDataTimestamp,
+      nextScan,
       totalRawElements: parsed.elements.length,
       candidates,
       rejectedCount,

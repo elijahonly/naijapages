@@ -28,7 +28,9 @@ import {
   type DiscoveryJobRecord,
 } from './jobService';
 import { validateDiscoveryQueueMessage } from './messages';
-import { executeMonitoringCheck } from './monitoring';
+import { geminiReviewAssist } from './gemini';
+import { SCAN_PREFIX, type ScanCursor } from './nationalScan';
+import { canCheckListing, executeMonitoringCheck } from './monitoring';
 import {
   acquireSourceRateLimitSlot,
   releaseSourceRateLimitSlot,
@@ -37,6 +39,7 @@ import { getDiscoverySourceAdapter } from './sources/registry';
 import type { BoundingBox } from './sources/types';
 
 export interface DiscoveryJobExecutionResult {
+  nextScan?: ScanCursor;
   counters?: Partial<DiscoveryJobCounters>;
   partial?: boolean;
   note?: string;
@@ -161,6 +164,8 @@ function deriveAllowedHosts(baseUrl?: string | null): string[] | undefined {
  */
 export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) => {
   const searchParams = parseJobJsonObject(job.searchParametersJson, 'search_parameters_json');
+  // A preview already in the queue stays a preview after a deployment.
+  const dryRun = ctx.config.dryRun || searchParams.dryRun === true;
   const monitoringRecordId =
     job.monitoringRecordId ||
     (typeof searchParams.monitoringRecordId === 'string' && searchParams.monitoringRecordId.trim()
@@ -169,7 +174,7 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
 
   // 1. Scheduled Continuous Monitoring execution path
   if (job.jobType === 'reverification' && monitoringRecordId) {
-    if (ctx.config.dryRun && searchParams.executeSourceInDryRun !== true) {
+    if (dryRun && searchParams.executeSourceInDryRun !== true) {
       return {
         counters: {
           discoveredCount: 0,
@@ -183,11 +188,16 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
       };
     }
 
+    if (searchParams.scheduledBy === 'cron_monitoring' &&
+        !await canCheckListing(ctx.env.DB, monitoringRecordId, job.id, ctx.now)) {
+      return { note: 'Listing is no longer public, due or assigned to this job.' };
+    }
     const botSettings = await getDiscoveryBotSettings(ctx.env.DB);
     const monResult = await executeMonitoringCheck(ctx.env.DB, monitoringRecordId, {
       fetchImpl: ctx.fetchImpl,
       userAgent: ctx.env.OSM_USER_AGENT,
       closureConfirmThreshold: botSettings.closureConfirmThreshold,
+      assist: dryRun ? undefined : geminiReviewAssist(ctx.env, botSettings, ctx.now, ctx.fetchImpl),
       now: ctx.now,
     });
 
@@ -258,7 +268,7 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
     endpointUrl,
   });
 
-  if (ctx.config.dryRun && searchParams.executeSourceInDryRun !== true) {
+  if (dryRun && searchParams.executeSourceInDryRun !== true) {
     return {
       counters: {
         discoveredCount: 0,
@@ -315,6 +325,7 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
       fetchImpl: ctx.fetchImpl,
       now: ctx.now,
       skipCache: ctx.skipCache,
+      scan: job.idempotencyKey?.startsWith(SCAN_PREFIX) ? searchParams.scan as ScanCursor : undefined,
       allowedHosts,
     });
 
@@ -348,6 +359,7 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
         duplicateCount: ingestSummary.duplicateCount,
         errorCount: 0,
       },
+      nextScan: batchResult.nextScan,
       partial: batchResult.truncated,
       note:
         `Source "${adapter.id}" processed ${batchResult.totalRawElements} elements ` +
@@ -616,6 +628,7 @@ async function processSingleMessage(
 
     // 6. Persist completion and acknowledge message.
     const completed = await completeDiscoveryJob(env.DB, job.id, execResult.counters, {
+      nextScan: execResult.nextScan,
       partial: execResult.partial,
       note: execResult.note,
       now,

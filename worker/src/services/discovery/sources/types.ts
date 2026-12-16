@@ -89,6 +89,7 @@ export interface SourceHealthCheckResult {
 }
 
 export interface SourceDiscoveryBatchResult {
+  nextScan?: import('../nationalScan').ScanCursor;
   sourceId: string;
   endpoint: string;
   retrievedAt: number;
@@ -102,6 +103,7 @@ export interface SourceDiscoveryBatchResult {
 }
 
 export interface DiscoverySourceAdapterOptions {
+  scan?: import('../nationalScan').ScanCursor;
   fetchImpl?: typeof fetch;
   now?: number;
   skipCache?: boolean;

@@ -2,49 +2,43 @@
 
 This document is the operational and architectural guide for the NaijaPages **Business Intelligence** discovery, verification, deduplication, and continuous monitoring system built natively on Cloudflare Workers, D1, Queues, Cron Triggers, KV, and R2.
 
----
+## Production setup
 
-## 1. Architecture & Data Flow
+The explicit `production` environment runs both schedules. Development and the unflagged fallback stay disabled and in dry run. The production deployment can begin checking existing listings immediately. Pause monitoring in **Admin → Business Intelligence → Bot Controls** before rollout if you need to review the limits first.
 
-All components operate inside the existing NaijaPages Cloudflare Worker (`worker/src/index.ts`) and Cloudflare D1 database (`DB`). There is no parallel directory or separate backend.
+1. Confirm the Cloudflare D1 database and primary and dead-letter queues below exist. Use `npm run cf:deploy:prod` for a release. It builds the site, applies migrations through 0007 and deploys with `--env production`. A GitHub merge alone does not confirm a production release.
+2. In Cloudflare, open **Workers & Pages → naijapages → Settings → Variables and Secrets**. Set `OSM_OVERPASS_URL` as a Worker secret to the HTTPS interpreter URL of a self-hosted or explicitly authorised provider. Use a service that permits systematic regional queries. Do not put credentials in the URL or schedule scans against shared public infrastructure. See the [Overpass usage guidance](https://dev.overpass-api.de/overpass-doc/en/preface/commons.html).
+3. Review the [OpenStreetMap licence and attribution terms](https://www.openstreetmap.org/copyright), including any share-alike obligations. Approve and enable OpenStreetMap under **Sources & Jobs** when permitted. Until both the endpoint and the approval are present the discovery bot makes no national queries. Registry feeds and individual website imports remain separate manual connectors.
+4. Check **Overview & Coverage** for the current pass, area, last result, verification counts and Gemini usage. Inspect **Review Queue** before publishing. Automatic publishing stays off by default. A single map result cannot meet the default two-source threshold. Existing listing alerts can move to review or be dismissed without changing the listing.
+5. Pause each bot separately or use the global switch in **Bot Controls**. Before a rollback, pause both bots and retain D1 jobs and monitoring records. Reverting the Worker can leave the additive 0007 indexes and usage table in place.
 
-```text
-Cloudflare Cron Trigger (0 1 * * * UTC = 02:00 Africa/Lagos)
-   │  (disabled by default until DISCOVERY_ENABLED=true & DISCOVERY_SCHEDULER_ENABLED=true)
-   ▼
-Scheduler (worker/src/services/discovery/scheduler.ts)
-   ├─ Checks D1 bot pause controls (`discovery_bot_settings`) & daily job ceiling
-   ├─ Recovers stale interrupted `running` jobs
-   ├─ Skips unapproved/disabled sources & circuit-open sources
-   └─ Enqueues compact job pointers to Cloudflare Queue (`DISCOVERY_QUEUE`)
-   ▼
-Queue Consumer (worker/src/services/discovery/queueConsumer.ts)
-   ├─ Atomically locks D1 job (`claimDiscoveryJob`) to prevent duplicate execution
-   ├─ Checks source approval, D1 pause switches, and source circuit breaker
-   ├─ Dispatches to registered Source Adapter (`sources/registry.ts`)
-   │    ├─ OpenStreetMap Overpass (`openstreetmap_overpass`)
-   │    ├─ Official Business Website JSON-LD (`official_website_structured`)
-   │    └─ Authorised Open Registry / Chamber JSON Feed (`authorised_open_registry`)
-   ├─ Persists candidates + append-only evidence into `discovered_businesses` & `business_evidence`
-   ├─ Records coverage cell scan cooldown (`discovery_coverage_cells`)
-   └─ Routes permanent / exhausted failures to Dead-Letter Queue (`naijapages-discovery-dlq`)
-   ▼
-Verification, Deduplication & Controlled Publishing
-   ├─ Normalization (`normalization.ts`): Nigerian E.164 phone parsing, canonical domains, SSRF guardrails, text sanitization
-   ├─ Branch-Aware Deduplication (`deduplication.ts`): never merges branches or name-only matches; flags conflicts
-   ├─ Evidence Scoring (`verification.ts`): multi-source corroboration, contradiction/closure penalties
-   └─ Controlled Publishing Gate:
-        • High-confidence multi-source records -> eligible for `published` (strictly NOT Owner Verified)
-        • Single-source / moderate / conflicting -> `bot_review_queue` for Admin review
-   ▼
-Public Directory Unification (`worker/src/services/directoryService.ts`)
-   ├─ Serves approved member `businesses` + approved/published `discovered_businesses`
-   ├─ Strictly excludes `duplicate`, `rejected`, `confirmed_closed`, and `archived`
-   └─ Displays honest `Unverified · Public source` labels and required source attribution links
-   ▼
-Continuous Monitoring (`worker/src/services/discovery/monitoring.ts`)
-   └─ Progressive anti-false-closure state machine (`healthy` -> `watch` -> `potentially_outdated` -> `under_investigation` -> `archived`)
+Google Maps listings are excluded. [Google Maps Platform terms, section 3.2.3](https://cloud.google.com/maps-platform/terms) restrict bulk extraction and directory use. A Gemini key does not change those terms.
+
+### Optional Gemini review assistance
+
+Use a restricted Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey). Add a Cloudflare Worker **secret** named `GEMINI_API_KEY`. Keep the key out of Git, Vite variables, forms and messages. The CLI alternative below prompts privately and deploys a new Worker version.
+
+```bash
+npx wrangler secret put GEMINI_API_KEY --env production
 ```
+
+In **Bot Controls** turn on **Ask Gemini to flag ambiguous website notices** and choose a daily call limit. Start small and check provider pricing and data terms. The model defaults to `gemini-3.1-flash-lite`. Change `GEMINI_MODEL` in production variables to select a compatible structured-output model.
+
+Only short excerpts of public site text around possible closure or relocation notices go to Gemini. The Worker strips markup and masks common email, phone and URL formats. Review data-sharing requirements before enabling this option. A response can only add a human review suggestion with a matching quote. It cannot edit, publish, verify or close a listing. A missing key, disabled switch or zero budget prevents calls. D1 reserves each attempt before sending, including failed calls, and the budget resets at midnight UTC (01:00 WAT). Provider errors leave ordinary checks available.
+
+## 1. Scheduling and recovery
+
+| Task | Production schedule | Progress |
+|---|---|---|
+| National discovery | Every hour on the hour | One bounded page of up to 25 raw map features, subject to smaller admin limits |
+| Existing listings | Every ten minutes starting at five past each hour | Up to five due checks per tick with individual next-check dates |
+| Verified catalogue import | Daily at 02:00 WAT | Existing seed history |
+
+The first national pass prioritises capital areas across all 36 states and the FCT. It continues over a 393-area grid of half-degree boxes intersecting the state extents. Each named feature is screened against the bundled Natural Earth boundaries using its own point or centre. Small island gaps and borders are approximate. The bot does not assign an entire tile to one LGA. Unmapped businesses and entries without supported tags or a name can be missed. A complete pass starts again to pick up changes.
+
+D1 stores the current `scan` and completed `nextScan` in the latest `discovery_jobs.search_parameters_json` with key prefix `ng-grid-v1:`. Retain that job during any history cleanup. A full page resumes in the same area after the last raw element type and ID, including rejected rows. A short page moves to the next area. The status and next position commit in one update after ingestion. Failed pages retry from the original position, and repeated imports match by source and record ID. Incomplete responses, previews and unrelated manual jobs cannot advance the scan. Investigate repeated failures in **Sources & Jobs** before changing source or batch settings.
+
+The verification schedule enrols approved seed and member listings and published discoveries in bounded batches. It checks the public status again at execution time. An untouched installation allows 650 checks per UTC day, with earlier admin choices preserved. Rechecks share that budget, so the time to cover the whole catalogue depends on the backlog. A matching public name or phone is evidence of a web presence, not proof that a shop is trading. Missing websites, third-party links and unrelated pages need manual confirmation. Outages and HTTP 410 responses alone cannot archive a business. Independent corroboration or an explicit admin decision is required.
 
 ---
 
@@ -54,7 +48,7 @@ Every source in `discovery_sources` starts with `permission_status = 'pending_re
 
 | Source ID | Connector | Licence & Attribution | Compliance Notes |
 |---|---|---|---|
-| `openstreetmap_overpass` | OpenStreetMap Overpass API | **ODbL-1.0** — `© OpenStreetMap contributors` (`https://www.openstreetmap.org/copyright`) | Read-only bounded bounding boxes (≤ 0.2° × 0.2°); never uses the OSM editing API. Legal review is recommended before redistributing mixed ODbL databases (share-alike rules). |
+| `openstreetmap_overpass` | OpenStreetMap Overpass API | **ODbL-1.0** — `© OpenStreetMap contributors` (`https://www.openstreetmap.org/copyright`) | Read-only boxes up to 0.5° × 0.5°. The OSM editing API is excluded. Legal review is recommended before redistributing mixed ODbL databases (share-alike rules). |
 | `official_website_structured` | Public HTTPS JSON-LD (`schema.org/LocalBusiness`) | Business Public Website (`Public Website Structured Metadata`) | SSRF-guarded (`validateSafeExternalFetchUrl`); extracts only explicitly published structured metadata; never bypasses logins/paywalls/CAPTCHAs. |
 | `authorised_open_registry` | Partner / Chamber / Open JSON Feeds | Open Government / Partner Licence | Ingests only explicitly authorised JSON endpoints with attribution preserved per record. |
 
@@ -71,7 +65,9 @@ Every source in `discovery_sources` starts with `permission_status = 'pending_re
   - `bot_review_queue`
   - `discovery_coverage_cells`
   - `discovery_bot_settings`
-- **Reversible Rollback SQL**: Stored safely outside `worker/migrations/` at `docs/business-discovery/migrations-rollback.sql` so Wrangler never runs it automatically.
+- Migration 0006 adds dispatch recovery, pause controls, monitoring locks and identity links.
+- Migration 0007 adds scan and monitoring indexes and a daily Gemini usage table. It updates the monitoring budget only for untouched default settings.
+- **Rollback SQL for the earlier pilot** Stored safely outside `worker/migrations/` at `docs/business-discovery/migrations-rollback.sql` so Wrangler never runs it automatically.
 
 Apply migrations:
 
@@ -94,7 +90,7 @@ Configured in `wrangler.toml`:
 
 - **Development queues**: `naijapages-discovery-dev` + DLQ `naijapages-discovery-dev-dlq`
 - **Production queues**: `naijapages-discovery` + DLQ `naijapages-discovery-dlq`
-- **Cron trigger**: `0 1 * * *` (01:00 UTC / 02:00 Africa/Lagos)
+- Production schedules use `0 * * * *` for discovery and `5,15,25,35,45,55 * * * *` for verification.
 
 Create Cloudflare Queue resources before first production enablement (not run automatically):
 
@@ -105,13 +101,13 @@ npx wrangler queues create naijapages-discovery
 npx wrangler queues create naijapages-discovery-dlq
 ```
 
-### Environment Variables & Safe Defaults
+### Explicit production environment
 
-| Variable | Default | Purpose |
+| Variable | Production | Purpose |
 |---|---|---|
-| `DISCOVERY_ENABLED` | `"false"` | Master kill-switch for queue execution and scheduling |
-| `DISCOVERY_SCHEDULER_ENABLED` | `"false"` | Enables Cron-triggered job creation (requires `DISCOVERY_ENABLED="true"`) |
-| `DISCOVERY_DRY_RUN` | `"true"` | Validates job parameters without external HTTP requests |
+| `DISCOVERY_ENABLED` | `"true"` | Master kill-switch for queue execution and scheduling |
+| `DISCOVERY_SCHEDULER_ENABLED` | `"true"` | Enables Cron-triggered job creation (requires `DISCOVERY_ENABLED="true"`) |
+| `DISCOVERY_DRY_RUN` | `"false"` | Validates job parameters without external HTTP requests |
 | `DISCOVERY_MAX_JOBS_PER_RUN` | `"5"` | Max jobs created per cron invocation |
 | `DISCOVERY_MAX_ATTEMPTS` | `"3"` | Max retries before routing to Dead-Letter Queue |
 | `DISCOVERY_STALE_JOB_TIMEOUT_MS` | `"900000"` | Threshold (15 min) to recover stuck `running` jobs |
@@ -140,7 +136,7 @@ All secrets (e.g., `BETTER_AUTH_SECRET`, optional provider keys) are configured 
 1. **First unreachable check**: Transitions to `watch`, keeps the business **published**, and schedules a recheck in 3 days.
 2. **Repeated failures**: Transitions to `potentially_outdated` -> `under_investigation` and creates a `bot_review_queue` task.
 3. **Relocation detected**: Transitions to `relocated` with suggested action `update_location` — never archived as closed.
-4. **Confirmed closure**: Only when corroborated closure signals reach `closureConfirmThreshold` (default `3`) or an administrator explicitly confirms closure. The listing is set to `archived`, immediately hidden from public search, and all historical evidence + `business_change_history` records remain intact for one-click restoration.
+4. A discovered listing can be archived on an independent confirmation at the configured threshold or by an explicit admin decision. Separate wording on the same site is never independent corroboration. Handle changes to seed and member listings in business moderation.
 
 ---
 
@@ -172,8 +168,6 @@ All endpoints under `/api/v1/admin/discovery/*` require an authenticated Cloudfl
 3. Add deterministic fixture unit tests (no live network calls in CI).
 4. Review legal licence/attribution terms, then approve and enable the source in `#/admin/intelligence`.
 
-### Estimated Cloudflare Operating Costs
-- Designed to run comfortably within the **Cloudflare Workers Paid ($5/month)** tier at early/moderate scale:
-  - D1 reads/writes stay minimal due to compact queue messages, cell scan cooldowns (7 days), and tiered monitoring intervals (30–90 days).
-  - Queue volume is capped by `DISCOVERY_MAX_JOBS_PER_RUN`, `dailyJobLimit`, and `DISCOVERY_MAX_QUEUED_BACKLOG`.
-  - AI extraction is disabled by default (`aiExtractionEnabled = false`, deterministic rules handle structured extraction at zero LLM cost).
+### Operating costs
+
+Track Worker, D1, queue, provider and Gemini usage before increasing limits. The monitoring cap counts new jobs and the Gemini cap counts call attempts. Neither is a currency limit. Review accumulated alerts and D1 usage after the first day.

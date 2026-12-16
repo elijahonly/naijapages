@@ -34,7 +34,7 @@ NaijaPages runs on **Cloudflare Workers + Static Assets** backed by:
 - **Cloudflare D1** (`DB`) — relational SQLite database for users, sessions, businesses, marketplace ads, reviews, ownership claims, reports, favourites, contact messages, subscribers, settings, audit logs, and the business discovery/evidence/monitoring tables.
 - **Cloudflare R2** (`MEDIA_BUCKET`) — object storage for member avatars, business logos/covers/galleries, and marketplace photos served via `/api/media/*`.
 - **Cloudflare KV** (`RATE_LIMIT_KV`) — distributed rate-limiting counters and short-lived source response caching in production (with a bounded in-memory fallback for local development).
-- **Cloudflare Queues & Cron Triggers** (`DISCOVERY_QUEUE`) — asynchronous, bounded job orchestration for nationwide authentic business discovery and lifecycle monitoring (disabled by default via `DISCOVERY_ENABLED="false"`).
+- **Cloudflare Queues & Cron Triggers** (`DISCOVERY_QUEUE`) — hourly, resumable OpenStreetMap discovery and public listing checks every ten minutes in the production environment. [Set up the bots and optional Gemini assistance](docs/business-discovery/architecture-and-operations.md#production-setup).
 
 See **[docs/CLOUDFLARE_SETUP.md](docs/CLOUDFLARE_SETUP.md)** for provisioning, secrets (`BETTER_AUTH_SECRET`, OAuth/Resend/Turnstile keys), D1 migrations, and deployment instructions, and **[docs/business-discovery/architecture-and-operations.md](docs/business-discovery/architecture-and-operations.md)** for the nationwide discovery & monitoring architecture.
 

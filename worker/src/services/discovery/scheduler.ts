@@ -15,9 +15,15 @@ import {
   recoverStaleRunningJobs,
   recoverUndispatchedJobs,
 } from './jobService';
-import { selectDueMonitoringRecords } from './monitoring';
+import { enrollPublicListings, selectDueMonitoringRecords } from './monitoring';
+import { readNationalScan, SCAN_PREFIX } from './nationalScan';
+import { OSM_SOURCE_ID, resolveOsmEndpoint } from './sources/osmSource';
+import { WEBSITE_SOURCE_ID } from './sources/websiteSource';
 import { getSourceRateLimitSnapshots } from './rateLimiter';
-import { getDiscoverySourceAdapter } from './sources/registry';
+import { ensureDefaultDiscoverySources, getDiscoverySourceAdapter } from './sources/registry';
+
+export const DISCOVERY_CRON = '0 * * * *';
+export const MONITORING_CRON = '5,15,25,35,45,55 * * * *';
 
 export interface SchedulerRunSummary {
   executed: boolean;
@@ -70,7 +76,7 @@ function logScheduler(event: string, payload: Record<string, unknown>) {
 }
 
 /**
- * Lightweight Cloudflare Cron Trigger handler (configured at `0 1 * * *` UTC = 02:00 Africa/Lagos).
+ * Lightweight Cloudflare Cron Trigger handler.
  *
  * Guarantees:
  * - Disabled by default until BOTH `DISCOVERY_ENABLED="true"` and `DISCOVERY_SCHEDULER_ENABLED="true"`.
@@ -110,12 +116,17 @@ export async function handleDiscoveryScheduled(
   };
 
   const botSettings = await getDiscoveryBotSettings(env.DB);
+  const national = controller.cron === DISCOVERY_CRON;
+  const verification = controller.cron === MONITORING_CRON;
+  // Preserve the legacy combined, bounded pilot trigger in development.
+  const discover = !verification && !botSettings.discoveryPaused;
+  const monitor = !national && !botSettings.monitoringPaused;
 
   // Global kill-switch or both pipelines paused -> skip cleanly
   if (
     !config.enabled ||
     botSettings.globalPaused ||
-    (botSettings.discoveryPaused && botSettings.monitoringPaused)
+    (!discover && !monitor)
   ) {
     logScheduler('run.skipped', { reason: 'discovery_disabled', cron: controller.cron, utcDateKey });
     return { ...baseSummary, reason: 'discovery_disabled' };
@@ -161,8 +172,8 @@ export async function handleDiscoveryScheduled(
   const outboxRecovery = await recoverUndispatchedJobs(env.DB, env.DISCOVERY_QUEUE, {
     limit: Math.max(1, config.maxJobsPerRun),
     includePausedDeferred: true,
-    skipDiscovery: botSettings.discoveryPaused,
-    skipMonitoring: botSettings.monitoringPaused,
+    skipDiscovery: !discover,
+    skipMonitoring: !monitor,
     correlationPrefix: `outbox:${utcDateKey}`,
     now,
   });
@@ -213,15 +224,16 @@ export async function handleDiscoveryScheduled(
 
   // 5. Scheduled Discovery Sweep Generation (when discovery pipeline is active)
   let approvedSourcesCount = 0;
-  if (!botSettings.discoveryPaused && effectiveMaxDiscoveryThisRun > 0) {
+  if (discover && effectiveMaxDiscoveryThisRun > 0) {
     const sourcesRes = await env.DB.prepare(
       `SELECT id, name, rate_limit_per_minute
        FROM discovery_sources
        WHERE permission_status = 'approved' AND enabled = 1
+         AND (? = 0 OR id = ?)
        ORDER BY COALESCE(last_successful_sync, 0) ASC, created_at ASC
        LIMIT ?`,
     )
-      .bind(Math.max(1, effectiveMaxDiscoveryThisRun))
+      .bind(national ? 1 : 0, OSM_SOURCE_ID, Math.max(1, effectiveMaxDiscoveryThisRun))
       .all<{ id: string; name: string; rate_limit_per_minute: number }>();
 
     const sources = sourcesRes.results ?? [];
@@ -265,6 +277,38 @@ export async function handleDiscoveryScheduled(
       const adapter = getDiscoverySourceAdapter(source.id);
 
       try {
+        if (national) {
+          if (!config.dryRun) resolveOsmEndpoint(env);
+          const position = await readNationalScan(env.DB);
+          const hour = Math.floor(now / 3_600_000);
+          if (position.pending || (position.lastRun !== null && position.lastRun >= hour * 3_600_000)) continue;
+          if (!adapter) throw new Error('Missing Overpass connector.');
+          // Bound per-candidate D1 work within a single queue invocation.
+          const query = adapter.validateQuery({
+            country: 'Nigeria', bbox: position.bbox, maxResults: Math.min(25, botSettings.maxBatchSize),
+          });
+          const { job, created } = await createDiscoveryJob(env.DB, {
+            sourceId: source.id,
+            jobType: 'state_sweep',
+            country: 'Nigeria',
+            geographicFilter: { bbox: query.bbox },
+            idempotencyKey: `${config.dryRun ? 'preview:' : ''}${SCAN_PREFIX}${hour}`,
+            searchParameters: {
+              scheduledBy: 'cron', cron: controller.cron, utcDateKey,
+              dryRun: config.dryRun, maxResults: query.maxResults, scan: position.cursor,
+            },
+            requireApprovedSource: true,
+            now,
+          });
+          if (created) {
+            createdJobIds.push(job.id);
+            await enqueueDiscoveryJob(env.DB, env.DISCOVERY_QUEUE, job.id, { now });
+            enqueuedJobIds.push(job.id);
+          } else {
+            skippedExistingJobIds.push(job.id);
+          }
+          continue;
+        }
         const cells = await selectNextUnderservedCells(env.DB, source.id, {
           limit: 3,
           categories: categoryPalette,
@@ -347,7 +391,7 @@ export async function handleDiscoveryScheduled(
     0,
     remainingBacklogCapacity - createdJobIds.length,
   );
-  if (!botSettings.monitoringPaused && backlogLeftForMonitoring > 0) {
+  if (monitor && backlogLeftForMonitoring > 0) {
     const monitoringCreatedToday = await countJobsCreatedToday(env.DB, utcDateKey, {
       monitoringOnly: true,
     });
@@ -356,31 +400,26 @@ export async function handleDiscoveryScheduled(
       botSettings.dailyMonitoringLimit - monitoringCreatedToday,
     );
     const monBatchLimit = Math.min(
-      config.maxJobsPerRun,
+      config.maxJobsPerRun - enqueuedJobIds.length,
       remainingDailyMonBudget,
       backlogLeftForMonitoring,
     );
 
     if (monBatchLimit > 0) {
+      if (verification && !config.dryRun) {
+        await enrollPublicListings(env.DB, monBatchLimit, botSettings.monitoringDefaultDays, now);
+      }
       const dueRecords = await selectDueMonitoringRecords(env.DB, {
         limit: monBatchLimit,
         now,
       });
 
-      // Fallback source id for member-submitted listings without a discovered source_id
-      let fallbackSourceId: string | null = null;
-      if (dueRecords.some((r) => !r.sourceId)) {
-        const anySrc = await env.DB.prepare(
-          `SELECT id FROM discovery_sources ORDER BY enabled DESC, created_at ASC LIMIT 1`,
-        ).first<{ id: string }>();
-        fallbackSourceId = anySrc?.id ?? null;
-      }
+      // Member and seed checks use the public website connector for provenance.
+      if (dueRecords.some(r => !r.sourceId)) await ensureDefaultDiscoverySources(env.DB, now);
 
       for (const mon of dueRecords) {
-        const effectiveSourceId = mon.sourceId ?? fallbackSourceId;
-        if (!effectiveSourceId) continue;
-
-        const idempotencyKey = `monitor:${mon.id}:${utcDateKey}`;
+        const effectiveSourceId = mon.sourceId ?? WEBSITE_SOURCE_ID;
+        const idempotencyKey = `${config.dryRun ? 'preview:' : ''}monitor:${mon.id}:${utcDateKey}`;
         try {
           const { job, created } = await createDiscoveryJob(env.DB, {
             sourceId: effectiveSourceId,
@@ -427,14 +466,14 @@ export async function handleDiscoveryScheduled(
 
   let finalReason: SchedulerRunSummary['reason'] = 'scheduled';
   if (
-    !botSettings.discoveryPaused &&
+    discover &&
     remainingDailyDiscoveryBudget === 0 &&
     monitoringJobIds.length === 0 &&
     outboxRecovery.recoveredJobIds.length === 0
   ) {
     finalReason = 'daily_budget_exhausted';
   } else if (
-    !botSettings.discoveryPaused &&
+    discover &&
     approvedSourcesCount === 0 &&
     monitoringJobIds.length === 0 &&
     createdJobIds.length === 0 &&
@@ -462,6 +501,7 @@ export async function handleDiscoveryScheduled(
     errors,
   };
 
+  if (errors.length) logScheduler('run.errors', { errors });
   logScheduler('run.completed', {
     cron: summary.cron,
     utcDateKey: summary.utcDateKey,

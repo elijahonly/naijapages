@@ -3,7 +3,7 @@
  * for the repaired & production-hardened NaijaPages Business Discovery, Verification,
  * Deduplication, Controlled Publishing, Monitoring, and Operational Recovery system.
  *
- * Strictly zero live external HTTP calls: uses Miniflare local D1 with migrations 0001..0006,
+ * Strictly zero live external HTTP calls: uses Miniflare local D1 with migrations 0001..0007,
  * deterministic in-memory fetch fixtures, and an in-memory Cloudflare Queue harness.
  */
 import test from 'node:test';
@@ -12,8 +12,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getPlatformProxy } from 'wrangler';
 import worker from './index';
+import { advanceScan, nationalGrid, nigeriaStateAt, readNationalScan } from './services/discovery/nationalScan';
+import { STATE_CAPITALS } from '../../src/data/geo/capitals';
+import { geminiReviewAssist } from './services/discovery/gemini';
 import {
   acquireSourceRateLimitSlot,
+  applyMonitoringSignalToD1,
+  probeBusinessWebsite,
+  getDiscoveryBotSettings,
+  DISCOVERY_CRON, MONITORING_CRON,
   createDiscoveryJob,
   decideAdminReviewQueueItem,
   enqueueDiscoveryJob,
@@ -52,6 +59,7 @@ const MIGRATION_FILES = [
   'worker/migrations/0004_business_discovery.sql',
   'worker/migrations/0005_discovery_intelligence_monitoring.sql',
   'worker/migrations/0006_discovery_production_hardening.sql',
+  'worker/migrations/0007_national_business_bots.sql',
 ];
 
 const MIGRATION_SQLS = MIGRATION_FILES.map((file) =>
@@ -1068,8 +1076,8 @@ test('Acceptance Test E: Scheduled monitoring locks due records, protects agains
     ).first<{ id: string }>();
     assert.ok(relocReview?.id, 'Relocation must create a pending human review task');
 
-    // 5. Identical duplicate closure notice MUST NOT double-count, whereas 3 distinct closure notices archive!
-    // Same exact closure signal twice -> closure_signal_count increases only once!
+    // 5. A missing page is not a closure. Separate corroboration is required.
+
     await executeMonitoringCheck(ctx.env.DB, monId, {
       now: now + 7 * 86_400_000,
       fetchImpl: async () => new Response('Gone', { status: 410 }),
@@ -1079,7 +1087,7 @@ test('Acceptance Test E: Scheduled monitoring locks due records, protects agains
     )
       .bind(monId)
       .first<{ closure_signal_count: number; health_status: string }>();
-    assert.equal(afterClosure1?.closure_signal_count, 1);
+    assert.equal(afterClosure1?.closure_signal_count, 0);
 
     await executeMonitoringCheck(ctx.env.DB, monId, {
       now: now + 8 * 86_400_000,
@@ -1092,11 +1100,11 @@ test('Acceptance Test E: Scheduled monitoring locks due records, protects agains
       .first<{ closure_signal_count: number; health_status: string }>();
     assert.equal(
       afterDupClosure?.closure_signal_count,
-      1,
-      'Identical repeated closure signal must be deduplicated so it cannot double-count',
+      0,
+      'Repeated HTTP 410 is insufficient evidence of closure',
     );
 
-    // Two more distinct closure confirmations reach threshold 3 -> archived!
+    // Two website notices alone still require independent evidence.
     await executeMonitoringCheck(ctx.env.DB, monId, {
       now: now + 9 * 86_400_000,
       fetchImpl: async () =>
@@ -1114,6 +1122,18 @@ test('Acceptance Test E: Scheduled monitoring locks due records, protects agains
         }),
     });
 
+    await executeMonitoringCheck(ctx.env.DB, monId, {
+      now: now + 10 * 86_400_000 + 1,
+      fetchImpl: async () => new Response('We have ceased operations and are no longer operating.'),
+    });
+    assert.equal((await ctx.env.DB.prepare(
+      'SELECT closure_signal_count FROM business_monitoring WHERE id = ?',
+    ).bind(monId).first())?.closure_signal_count, 2, 'Do not double-count identical notices');
+    assert.ok(await getBusinessById(ctx.env.DB, 'disc_mon_e2e'));
+    await applyMonitoringSignalToD1(ctx.env.DB, monId, {
+      kind: 'corroborated_closure', detail: 'Independent confirmation by business owner',
+      now: now + 10 * 86_400_000 + 2,
+    });
     const afterArchived = await ctx.env.DB.prepare(
       `SELECT health_status, closure_signal_count FROM business_monitoring WHERE id = ?`,
     )
@@ -1304,4 +1324,156 @@ test('Acceptance Test F: Queue send failure outbox recovery, stale crash recover
   } finally {
     await ctx.dispose();
   }
+});
+
+test('National grid includes every state capital, stays bounded and wraps after the final tile', () => {
+  for (const [key, [lat, lon]] of Object.entries(STATE_CAPITALS)) {
+    assert.equal(nigeriaStateAt(lat, lon)?.toLowerCase().replace(/ /g, '-'), key);
+    assert.ok(nationalGrid.some(b => lat >= b.south && lat <= b.north && lon >= b.west && lon <= b.east));
+  }
+  for (const bbox of nationalGrid) osmSourceAdapter.validateQuery({ bbox });
+  assert.equal(nigeriaStateAt(6.37, 2.6), null);
+  assert.equal(nigeriaStateAt(6.4531, 3.3958), 'Lagos');
+  const last = { cycle: 1, cell: nationalGrid.length - 1, after: null };
+  assert.deepEqual(advanceScan(last, [], 2), { cycle: 2, cell: 0, after: null });
+  assert.throws(() => advanceScan(last, [{ type: 'way', id: 2 }, { type: 'node', id: 3 }], 2));
+});
+
+test('Hourly scan does not skip a full page, a rejected last row, in-flight work or a failed request', async () => {
+  const ctx = await setupE2ED1();
+  const { DB } = ctx.env;
+  const start = Date.UTC(2026, 11, 12, 8);
+  const tick = (hour: number, overrides: Partial<Bindings> = {}) =>
+    handleDiscoveryScheduled({ cron: DISCOVERY_CRON, scheduledTime: start + hour * 3600000 }, { ...ctx.env, ...overrides });
+  const run = (hour: number, fetchImpl: typeof fetch) => handleDiscoveryQueueBatch(
+    buildQueueBatch(ctx.sentMessages.splice(0)).batch, ctx.env, undefined,
+    { now: start + hour * 3600000 + 500, fetchImpl, skipCache: true },
+  );
+  try {
+    await ensureDefaultDiscoverySources(DB, start);
+    assert.equal((await tick(0)).createdJobIds.length, 0);
+    await DB.prepare("UPDATE discovery_sources SET permission_status='approved', enabled=1 WHERE id='openstreetmap_overpass'").run();
+    await updateDiscoveryBotSettings(DB, { maxBatchSize: 2 }, ADMIN_ACTOR.email, start);
+    assert.equal((await tick(0, { OSM_OVERPASS_URL: '' })).createdJobIds.length, 0);
+    await tick(0, { DISCOVERY_DRY_RUN: 'true' });
+    let networkCalls = 0;
+    await run(0, async () => { networkCalls++; return makeOverpassResponse([]); });
+    assert.equal(networkCalls, 0);
+    assert.equal((await readNationalScan(DB)).lastRun, null);
+    assert.equal((await tick(1)).createdJobIds.length, 1);
+    assert.equal((await tick(2)).createdJobIds.length, 0);
+    const row = { type: 'node', id: 11000000000, lat: 5.525, lon: 7.49, tags: { name: 'Abia Bakery', shop: 'bakery' } };
+    const result = await run(2, async () => makeOverpassResponse([row, { ...row, id: row.id + 1, tags: {} }]));
+    assert.equal(result.results[0].outcome, 'completed');
+    const progress = (await readNationalScan(DB)).cursor;
+    assert.deepEqual(progress, { cell: 0, cycle: 1, after: { type: 'node', id: row.id + 1 } });
+    assert.equal((await DB.prepare('SELECT state FROM discovered_businesses').first())?.state, 'Abia');
+    await tick(3);
+    const failure = await run(3, async () => new Response('bad request', { status: 400 }));
+    assert.notEqual(failure.results[0].outcome, 'completed');
+    assert.deepEqual((await readNationalScan(DB)).cursor, progress);
+    await tick(4);
+    let query = '';
+    await run(4, async (_url, init) => {
+      query = new URLSearchParams(String(init?.body)).get('data') ?? '';
+      return makeOverpassResponse([{ type: 'way', id: 1, center: { lat: 5.54, lon: 7.48 },
+        tags: { name: 'Abia Books', shop: 'books' } }]);
+    });
+    assert.match(query, /node\["shop"\]\["name"\]\(if:id\(\) > 11000000001\)/);
+    assert.match(query, /way\["shop"\]\["name"\];/);
+    assert.equal((await readNationalScan(DB)).cursor.cell, 1);
+    assert.equal((await tick(4)).createdJobIds.length, 0);
+    await tick(5);
+    await run(5, async () => Response.json({ remark: 'runtime error: timed out', elements: [] }));
+    assert.equal((await readNationalScan(DB)).cursor.cell, 1);
+  } finally { await ctx.dispose(); }
+});
+
+test('Verifier enrolls existing public listings without discovery, checks identity and rechecks eligibility', async () => {
+  const ctx = await setupE2ED1({ OSM_OVERPASS_URL: '' });
+  const now = Date.UTC(2026, 11, 13);
+  const { DB } = ctx.env;
+  const tick = (delta: number) => handleDiscoveryScheduled({ cron: MONITORING_CRON, scheduledTime: now + delta }, ctx.env);
+  try {
+    await DB.prepare("INSERT INTO user (id,email,created_at,updated_at) VALUES ('naijapages_verified_directory','seed@example.ng',0,0)").run();
+    for (const id of ['missing', 'match', 'unrelated', 'pending', 'removed', 'later']) {
+      await DB.prepare(`INSERT INTO businesses
+        (id,owner_id,name,category,state,lga,address,phone,website,google_map_url,status,created_at,updated_at)
+        VALUES (?, 'naijapages_verified_directory','Bakery Ltd','Food','Lagos','Ikeja','Main Road','08035555777',?,'',?,?,0)`)
+        .bind(id, id === 'missing' ? null : `https://${id}.example.ng`,
+          id === 'pending' ? 'pending' : 'approved', id === 'later' ? 1 : 0).run();
+    }
+    await updateDiscoveryBotSettings(DB, { discoveryPaused: true, dailyMonitoringLimit: 4 }, ADMIN_ACTOR.email, now);
+    const result = await tick(0);
+    assert.equal(result.monitoringJobIds.length, 4);
+    await DB.prepare("UPDATE businesses SET status='removed' WHERE id='removed'").run();
+    const probed: string[] = [];
+    const checks = await handleDiscoveryQueueBatch(buildQueueBatch(ctx.sentMessages).batch, ctx.env, undefined, {
+      now: now + 1000, fetchImpl: async input => {
+        probed.push(String(input));
+        return new Response(String(input).includes('match.') ? 'Welcome to Bakery Ltd' : 'Generic landing page');
+      },
+    });
+    assert.ok(checks.results.every(r => r.outcome === 'completed'));
+    assert.equal(probed.length, 2);
+    assert.ok(probed.every(u => !u.includes('removed')));
+    const rows = await DB.prepare('SELECT business_id, last_verified_at, health_status FROM business_monitoring').all();
+    assert.deepEqual(rows.results.filter(r => r.last_verified_at).map(r => r.business_id), ['match']);
+    assert.equal((await DB.prepare("SELECT count(*) AS n FROM bot_review_queue WHERE review_reason='manual_escalation'").first())?.n, 2);
+    const alerts = await listAdminReviewQueue(DB);
+    assert.equal(alerts[0].business?.name, 'Bakery Ltd');
+    assert.ok(alerts[0].signalDetail);
+    const overview = await getAdminDiscoveryOverview(DB, { ...ctx.env, GEMINI_API_KEY: 'secret-test-key' });
+    assert.equal(overview.automation.endpointReady, false);
+    assert.equal(overview.automation.geminiConfigured, true);
+    assert.doesNotMatch(JSON.stringify(overview), /secret-test-key/);
+    assert.equal((await tick(600000)).createdJobIds.length, 0);
+    assert.equal((await tick(86400000)).monitoringJobIds.length, 1);
+    assert.equal((await DB.prepare("SELECT COUNT(*) AS n FROM business_monitoring WHERE business_id='later'").first())?.n, 1);
+  } finally { await ctx.dispose(); }
+});
+
+test('Gemini is optional, uses a shared daily budget and only accepts a quote from the public excerpt', async () => {
+  const ctx = await setupE2ED1();
+  const now = Date.UTC(2026, 11, 13);
+  const env = { ...ctx.env, GEMINI_API_KEY: 'test-secret' };
+  const text = 'We are moving to a new shop. 0803 456 7812 help@example.ng';
+  let calls = 0;
+  const model: typeof fetch = async (url, init) => {
+    ++calls;
+    assert.equal(new Headers(init?.headers).get('x-goog-api-key'), 'test-secret');
+    assert.doesNotMatch(String(url) + init?.body, /test-secret|456 7812|help@example.ng/);
+    return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({
+      notice: 'relocation', quote: calls === 1 ? 'We are moving to a new shop' : 'Fabricated quote',
+    }) }] } }] });
+  };
+  try {
+    const settings = await getDiscoveryBotSettings(env.DB);
+    assert.equal(geminiReviewAssist(env, settings, now, model), undefined);
+    const enabled = { ...settings, aiExtractionEnabled: true, aiDailyBudgetCalls: 1 };
+    assert.equal(geminiReviewAssist(ctx.env, enabled, now, model), undefined);
+    await updateDiscoveryBotSettings(env.DB, { ...enabled, aiDailyBudgetCalls: 0 }, ADMIN_ACTOR.email, now);
+    assert.equal(geminiReviewAssist(env, await getDiscoveryBotSettings(env.DB), now, model), undefined);
+    const assist = geminiReviewAssist(env, enabled, now, model)!;
+    assert.equal(await assist('A bakery'), null);
+    const results = await Promise.all([assist(text), assist(text), assist(text)]);
+    assert.equal(calls, 1);
+    assert.match(results.find(Boolean)!, /moving to a new shop/);
+    assert.equal(await geminiReviewAssist(env, enabled, now + 86400000, model)!(text), null);
+    assert.equal(calls, 2);
+    assert.equal(await geminiReviewAssist(env, enabled, now + 2 * 86400000, async () => new Response('', { status: 429 }))!(text), null);
+  } finally { await ctx.dispose(); }
+});
+
+test('Website verification excludes maps, social profiles and redirects to them', async () => {
+  let calls = 0;
+  const fetchImpl: typeof fetch = async () => {
+    calls++;
+    return Response.redirect('https://maps.app.goo.gl/example');
+  };
+  for (const url of ['https://www.google.com/maps', 'https://wa.me/123', 'https://bakery.example.ng']) {
+    const probe = await probeBusinessWebsite(url, { fetchImpl });
+    assert.deepEqual(probe.detectedSignals, ['excluded_website']);
+  }
+  assert.equal(calls, 1);
 });

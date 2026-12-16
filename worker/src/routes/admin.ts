@@ -489,7 +489,7 @@ adminRoutes.get('/audit', async (c) => {
 
 adminRoutes.get('/discovery/overview', async (c) => {
   try {
-    return jsonOk(c, await getAdminDiscoveryOverview(c.env.DB));
+    return jsonOk(c, await getAdminDiscoveryOverview(c.env.DB, c.env));
   } catch (err) {
     return handleRouteError(c, err);
   }
@@ -512,6 +512,7 @@ const ALLOWED_REVIEW_ACTIONS = new Set<AdminReviewAction>([
   'merge_duplicate',
   'keep_separate_branch',
   'edit_candidate',
+  'dismiss_alert',
   'request_verification',
   'confirm_relocation',
   'confirm_closure',
