@@ -6,13 +6,21 @@ This document is the operational and architectural guide for the NaijaPages **Bu
 
 The explicit `production` environment runs both schedules. Development and the unflagged fallback stay disabled and in dry run. The production deployment can begin checking existing listings immediately. Pause monitoring in **Admin → Business Intelligence → Bot Controls** before rollout if you need to review the limits first.
 
-1. Confirm the Cloudflare D1 database and primary and dead-letter queues below exist. Use `npm run cf:deploy:prod` for a release. It builds the site, applies migrations through 0007 and deploys with `--env production`. A GitHub merge alone does not confirm a production release.
+1. Confirm the Cloudflare D1 database and primary and dead-letter queues below exist. Use `npm run cf:deploy:prod` for a release. It builds the site, applies migrations through 0008 and deploys with `--env production`. A GitHub merge alone does not confirm a production release.
 2. Production sets `OSM_OVERPASS_URL` in `wrangler.toml` to the [VK Maps Overpass interpreter](https://wiki.openstreetmap.org/wiki/Overpass_API#Instances_with_global_data_coverage). Keep the URL free of credentials. The hourly job sends one bounded query with a project user agent, map coordinates, tag filters and an optional page marker. Check **Sources & Jobs** with a small manual job and leave the endpoint field empty to test the deployed setting. Use a dedicated service or a regional extract before increasing throughput.
 3. Review the [OpenStreetMap licence and attribution terms](https://www.openstreetmap.org/copyright), including any share-alike obligations. Approve and enable OpenStreetMap under **Sources & Jobs** when permitted. Until both the endpoint and the approval are present the discovery bot makes no national queries. Registry feeds and individual website imports remain separate manual connectors.
 4. Check **Overview & Coverage** for the current pass, area, last result, verification counts and Gemini usage. Inspect **Review Queue** before publishing. Automatic publishing stays off by default. A single map result cannot meet the default two-source threshold. Existing listing alerts can move to review or be dismissed without changing the listing.
 5. Pause each bot separately or use the global switch in **Bot Controls**. Before a rollback, pause both bots and retain D1 jobs and monitoring records. Reverting the Worker can leave the additive 0007 indexes and usage table in place.
 
 Google Maps listings are excluded. [Google Maps Platform terms, section 3.2.3](https://cloud.google.com/maps-platform/terms) restrict bulk extraction and directory use. A Gemini key does not change those terms.
+
+### Recovering from D1 limits
+
+Discovery, verification, sign-in and live directory requests share the account's D1 allowance. Check `/api/health/bindings` before retrying jobs. When D1 reports a daily row limit, the endpoint returns HTTP 503 and gives the next UTC reset in `bindings.d1.retryAt` and the `Retry-After` header. [Cloudflare documents the daily reset at midnight UTC](https://developers.cloudflare.com/d1/platform/pricing/), which is 01:00 WAT. Check the deployment log after a quota outage. If a migration failed, rerun the production deployment after the reset.
+
+Migration 0008 adds indexes for candidate comparisons and public directory changes. It keeps the stored records and checkpoints intact. Duplicate checks reuse the approved member shortlist for each state in a batch. Candidate phones and domains share a lookup for up to 25 candidates. The dashboard groups coverage in a single pass per directory. The seed import records completion per catalogue version in the existing seed history.
+
+After database access resumes, the scheduler recovers interrupted runs and resends scheduled jobs that spent at least one hour queued after dispatch. An atomic claim protects against late delivery of the original message. Check **Sources & Jobs** for a completed hourly job, then compare the position in **Overview & Coverage** with the previous checkpoint. A successful snapshot import can coexist with an upstream error in the job details.
 
 ### Optional Gemini review assistance
 

@@ -192,6 +192,16 @@ test('GET /api/health/bindings returns 503 when D1 check fails', async () => {
   assert.equal(json.data.healthy, false);
 });
 
+test('Health check reports the UTC reset after a D1 quota error without echoing provider details', async () => {
+  const DB = { prepare() { throw new Error("D1_ERROR: Your account has exceeded D1's free tier daily row read limit. Provider details."); } } as unknown as D1Database;
+  const res = await createApp().request('http://localhost:8787/api/health/bindings', {}, createTestBindings({ DB }));
+  assert.equal(res.status, 503);
+  const d1 = (await res.json() as any).data.bindings.d1;
+  assert.equal(d1.error, 'D1 daily row limit reached');
+  assert.match(d1.retryAt, /T00:00:00.000Z$/);
+  assert.equal(res.headers.get('Retry-After'), new Date(d1.retryAt).toUTCString());
+});
+
 test('GET /api/v1/status, /api/auth/providers, and legacy v1/auth stubs respond cleanly', async () => {
   const app = createApp();
   const env = createTestBindings();

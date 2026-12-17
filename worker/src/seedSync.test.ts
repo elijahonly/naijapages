@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { getPlatformProxy } from 'wrangler';
 import { createApp } from './index';
+import { getPublicBootstrap } from './services/directoryService';
 import type { Bindings } from './types';
 
 const ROOT = process.cwd();
@@ -138,6 +139,31 @@ test('Worker automatically syncs verified business chunks from ASSETS into an em
     assert.equal(page1Res.status, 200);
     const page1Xml = await page1Res.text();
     assert.match(page1Xml, /https:\/\/naijapages\.com\.ng\/business\/ngb_/);
+
+    // Upgrade a populated database. A soft removal and an edited seed must
+    // both survive the lean bootstrap without scanning the other 1,998 rows.
+    const migration = readFileSync(path.join(MIGRATIONS_DIR, '0008_discovery_read_budget.sql'), 'utf8');
+    const queries = migration.replace(/^\s*--.*$/gm, '').split(';').map(s => s.trim()).filter(Boolean);
+    for (let pass = 0; pass < 2; pass++) await db.batch(queries.map(sql => db.prepare(sql)));
+    const ids = (await db.prepare('SELECT id FROM businesses ORDER BY id LIMIT 2').all<{ id: string }>()).results;
+    await db.prepare("UPDATE businesses SET status = 'removed' WHERE id = ?").bind(ids[0].id).run();
+    await db.prepare('UPDATE businesses SET updated_at = created_at + 1 WHERE id = ?').bind(ids[1].id).run();
+    let reads = 0;
+    const measured = {
+      prepare(query: string) {
+        const statement = db.prepare(query);
+        if (!query.includes('FROM businesses')) return statement;
+        return { async all() {
+          const result = await statement.all();
+          reads += result.meta.rows_read;
+          return result;
+        } };
+      },
+    } as D1Database;
+    const delta = await getPublicBootstrap(measured, { excludeUnmodifiedVerifiedDirectory: true });
+    assert.deepEqual(delta.removedBusinessIds, [ids[0].id]);
+    assert.deepEqual(delta.businesses.map(b => b.id), [ids[1].id]);
+    assert.ok(reads > 0 && reads < 20, `Expected indexed lookup, got ${reads} rows`);
   } finally {
     await proxy.dispose();
   }

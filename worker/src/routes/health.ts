@@ -23,6 +23,7 @@ healthRoutes.get('/health/bindings', async (c) => {
     checkKvHealth(c.env.RATE_LIMIT_KV),
   ]);
 
+  if (d1.retryAt) c.header('Retry-After', new Date(d1.retryAt).toUTCString());
   const healthy = d1.connected && r2.connected && (!kv.configured || kv.connected);
   return jsonOk(
     c,

@@ -106,16 +106,23 @@ async function readAppliedChunks(db: D1Database): Promise<Map<string, string>> {
   return map;
 }
 
-async function countSeededBusinesses(db: D1Database): Promise<number> {
-  try {
-    const row = await db
-      .prepare('SELECT COUNT(*) AS cnt FROM businesses WHERE owner_id = ?')
-      .bind(VERIFIED_DIRECTORY_OWNER_ID)
-      .first<{ cnt: number }>();
-    return Number(row?.cnt ?? 0);
-  } catch {
-    return 0;
-  }
+// A fresh Worker isolate must not recount all 17,664 rows to serve a page.
+// Asset imports already record one hash per chunk. For a complete CLI import,
+// remember the successful count in the same database, keyed to this catalogue.
+async function pendingChunks(db: D1Database, manifest: VerifiedManifest): Promise<VerifiedChunkMeta[]> {
+  const applied = await readAppliedChunks(db);
+  if (applied.get('asset:catalog') === manifest.version) return [];
+  const pending = manifest.chunks.filter(c => applied.get(`asset:${c.file}`) !== c.sha256);
+  if (pending.length === 0) return [];
+
+  // Let D1 failures propagate. An unavailable database is not an empty one.
+  const row = await db.prepare('SELECT COUNT(*) AS cnt FROM businesses WHERE owner_id = ?')
+    .bind(VERIFIED_DIRECTORY_OWNER_ID).first<{ cnt: number }>();
+  if (!row || row.cnt < manifest.total) return pending;
+  await db.prepare(
+    "INSERT OR REPLACE INTO _seed_history (name, sha256, applied_at) VALUES ('asset:catalog', ?, ?)",
+  ).bind(manifest.version, Date.now()).run();
+  return [];
 }
 
 export async function getSeedSyncStatus(env: Bindings): Promise<SeedSyncStatus> {
@@ -142,23 +149,7 @@ export async function getSeedSyncStatus(env: Bindings): Promise<SeedSyncStatus> 
     };
   }
 
-  // Fast check: if D1 already holds all verified businesses (e.g. via CLI sync-d1.mjs),
-  // mark complete in-isolate without re-importing.
-  const existingCount = await countSeededBusinesses(env.DB);
-  if (existingCount >= manifest.total) {
-    syncedVersionInIsolate = manifest.version;
-    return {
-      available: true,
-      version: manifest.version,
-      total: manifest.total,
-      totalChunks: manifest.chunks.length,
-      remainingChunks: 0,
-      synced: true,
-    };
-  }
-
-  const applied = await readAppliedChunks(env.DB);
-  const pending = manifest.chunks.filter((c) => applied.get(`asset:${c.file}`) !== c.sha256);
+  const pending = await pendingChunks(env.DB, manifest);
   if (pending.length === 0) {
     syncedVersionInIsolate = manifest.version;
   }
@@ -208,23 +199,7 @@ export async function syncVerifiedDirectoryStep(
     };
   }
 
-  const existingCount = await countSeededBusinesses(env.DB);
-  if (existingCount >= manifest.total) {
-    syncedVersionInIsolate = manifest.version;
-    return {
-      available: true,
-      version: manifest.version,
-      total: manifest.total,
-      totalChunks: manifest.chunks.length,
-      remainingChunks: 0,
-      synced: true,
-      importedChunks: 0,
-      importedRows: 0,
-    };
-  }
-
-  const applied = await readAppliedChunks(env.DB);
-  const pending = manifest.chunks.filter((c) => applied.get(`asset:${c.file}`) !== c.sha256);
+  const pending = await pendingChunks(env.DB, manifest);
   if (pending.length === 0) {
     syncedVersionInIsolate = manifest.version;
     return {

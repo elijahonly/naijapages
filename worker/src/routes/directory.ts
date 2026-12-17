@@ -37,9 +37,8 @@ function getWorkerEdgeCache(): Cache | null {
 
 directoryRoutes.get('/bootstrap', async (c) => {
   try {
-    const seedStatus = await getSeedSyncStatus(c.env);
+    // Only complete responses are stored. Check the edge before doing any D1 work.
     const bypassCache =
-      !seedStatus.synced ||
       c.req.header('cache-control')?.includes('no-cache') ||
       c.req.query('fresh') === '1';
     const edgeCache = bypassCache ? null : getWorkerEdgeCache();
@@ -52,6 +51,7 @@ directoryRoutes.get('/bootstrap', async (c) => {
       }
     }
 
+    const seedStatus = await getSeedSyncStatus(c.env);
     if (seedStatus.available && !seedStatus.synced) {
       try {
         c.executionCtx.waitUntil(

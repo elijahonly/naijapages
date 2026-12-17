@@ -681,8 +681,75 @@ async function runVerificationAndPublishingGate(
   }
 }
 
+// Approved listings do not change during ingestion. Reuse the same state shortlist
+// within this batch only. New discoveries still see earlier inserts in their batch.
+function memberLookup(db: D1Database, candidates: NormalizedDiscoveredCandidate[]) {
+  const fields = 'id, name, category, state, lga, address, phone, secondary_phone, website, cac_number';
+  const states = new Map<string, MatchComparisonRow[]>();
+  const contacts = new Map<NormalizedDiscoveredCandidate, MatchComparisonRow[]>();
+
+  // Phone and substring domain searches cannot use the state index. Group them
+  // into one directory scan per page, and keep each candidate's contacts separate.
+  async function loadContacts(start: number) {
+    const page = candidates.slice(start, start + 25).filter(c => validateCandidateBeforePersistence(c).ok);
+    const phones = [...new Set(page.map(c => c.phone).filter((p): p is string => !!p))];
+    const domains = [...new Set(page.map(c => extractCanonicalDomain(c.website)).filter((d): d is string => !!d))];
+    const clauses: string[] = [];
+    if (phones.length) {
+      const slots = phones.map(() => '?').join(',');
+      clauses.push(`phone IN (${slots})`, `secondary_phone IN (${slots})`);
+    }
+    clauses.push(...domains.map(() => 'instr(LOWER(website), ?) > 0'));
+    if (!clauses.length) return;
+
+    // At most 75 bind parameters. Page large result sets by rowid to bound memory
+    // even when many branches share one domain or switchboard.
+    for (const c of page) contacts.set(c, []);
+    let after: number | null = null;
+    for (;;) {
+      const rows: (MatchComparisonRow & { seq: number })[] = (await db.prepare(
+        `SELECT rowid AS seq, ${fields} FROM businesses NOT INDEXED
+         WHERE status = 'approved' AND (${clauses.join(' OR ')})
+           ${after === null ? '' : 'AND rowid > ?'}
+         ORDER BY rowid LIMIT 250`,
+      ).bind(...phones, ...phones, ...domains, ...(after === null ? [] : [after]))
+        .all<MatchComparisonRow & { seq: number }>()).results;
+      for (const c of page) {
+        const list = contacts.get(c)!;
+        const domain = extractCanonicalDomain(c.website);
+        for (const row of rows) {
+          if (list.length >= 50) break;
+          if ((c.phone && (row.phone === c.phone || row.secondary_phone === c.phone)) ||
+              (domain && row.website?.toLowerCase().includes(domain))) list.push(row);
+        }
+      }
+      if (rows.length < 250) break;
+      after = rows[rows.length - 1].seq;
+    }
+  }
+
+  return async (candidate: NormalizedDiscoveredCandidate, domain: string | null) => {
+    const state = candidate.state?.trim().toLowerCase();
+    if (state && !states.has(state)) {
+      const result = await db.prepare(
+        `SELECT ${fields} FROM businesses
+         WHERE status = 'approved' AND LOWER(state) = ? ORDER BY created_at DESC LIMIT 50`,
+      ).bind(state).all<MatchComparisonRow>();
+      states.set(state, result.results);
+    }
+    if ((candidate.phone || domain) && !contacts.has(candidate)) {
+      await loadContacts(candidates.indexOf(candidate));
+    }
+    const matches = new Map<string, MatchComparisonRow>();
+    for (const row of contacts.get(candidate) ?? []) matches.set(row.id, row);
+    for (const row of (state && states.get(state)) || []) matches.set(row.id, row);
+    return [...matches.values()].slice(0, 50);
+  };
+}
+
 async function findCrossSourceMatches(
   db: D1Database,
+  lookup: ReturnType<typeof memberLookup>,
   params: {
     candidateId: string;
     sourceId: string;
@@ -714,57 +781,30 @@ async function findCrossSourceMatches(
 
   try {
     // 1. Compare against approved member businesses
-    const bizClauses: string[] = [];
-    const bizBinds: unknown[] = [];
-    if (candidate.state) {
-      bizClauses.push('LOWER(state) = ?');
-      bizBinds.push(candidate.state.trim().toLowerCase());
-    }
-    if (candidate.phone) {
-      bizClauses.push('phone = ? OR secondary_phone = ?');
-      bizBinds.push(candidate.phone, candidate.phone);
-    }
-    if (canonicalDomain) {
-      bizClauses.push("LOWER(COALESCE(website, '')) LIKE ?");
-      bizBinds.push(`%${canonicalDomain}%`);
-    }
-
-    if (bizClauses.length > 0) {
-      const bizRes = await db
-        .prepare(
-          `SELECT id, name, category, state, lga, address, phone, secondary_phone, website, cac_number
-           FROM businesses
-           WHERE status = 'approved' AND (${bizClauses.join(' OR ')})
-           LIMIT 50`,
-        )
-        .bind(...bizBinds)
-        .all<MatchComparisonRow>();
-
-      for (const row of bizRes.results ?? []) {
-        const match = evaluateBusinessMatch(candidateEntity, {
-          id: row.id,
-          name: row.name,
-          category: row.category,
-          state: row.state,
-          lga: row.lga,
-          address: row.address,
-          phone: row.phone,
-          secondaryPhone: row.secondary_phone,
-          website: row.website,
-          cacNumber: row.cac_number,
+    for (const row of await lookup(candidate, canonicalDomain)) {
+      const match = evaluateBusinessMatch(candidateEntity, {
+        id: row.id,
+        name: row.name,
+        category: row.category,
+        state: row.state,
+        lga: row.lga,
+        address: row.address,
+        phone: row.phone,
+        secondaryPhone: row.secondary_phone,
+        website: row.website,
+        cacNumber: row.cac_number,
+      });
+      if (match.decision !== 'unrelated') {
+        duplicateCandidates.push({
+          candidateId: row.id,
+          targetName: row.name,
+          targetKind: 'business',
+          classification: match.decision,
+          score: match.score,
+          matchedSignals: match.matchedSignals,
+          conflicts: match.conflicts,
+          reason: match.reason,
         });
-        if (match.decision !== 'unrelated') {
-          duplicateCandidates.push({
-            candidateId: row.id,
-            targetName: row.name,
-            targetKind: 'business',
-            classification: match.decision,
-            score: match.score,
-            matchedSignals: match.matchedSignals,
-            conflicts: match.conflicts,
-            reason: match.reason,
-          });
-        }
       }
     }
 
@@ -897,6 +937,7 @@ export async function ingestDiscoveredCandidates(
   let possibleDuplicateCount = 0;
   let autoPublishedCount = 0;
 
+  const lookup = memberLookup(db, candidates);
   for (const candidate of candidates) {
     // Per-candidate validation isolates malformed records without aborting the batch.
     const validation = validateCandidateBeforePersistence(candidate);
@@ -1066,7 +1107,7 @@ export async function ingestDiscoveredCandidates(
       evidenceInsertedCount += evidenceStmts.length;
 
       // Cross-source deduplication & durable identity linking
-      const topMatches = await findCrossSourceMatches(db, {
+      const topMatches = await findCrossSourceMatches(db, lookup, {
         candidateId,
         sourceId: attribution.sourceId,
         candidate,
@@ -1373,7 +1414,7 @@ export async function ingestDiscoveredCandidates(
     // Re-evaluate verification & controlled publishing when an unreviewed candidate receives updates/evidence
     // (never overwrite human-decided approved, rejected, merged, or archived records).
     if (existing.review_status === 'pending' || existing.review_status === 'needs_review') {
-      const topMatches = await findCrossSourceMatches(db, {
+      const topMatches = await findCrossSourceMatches(db, lookup, {
         candidateId: existing.id,
         sourceId: attribution.sourceId,
         candidate,

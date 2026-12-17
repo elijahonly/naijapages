@@ -190,6 +190,7 @@ export function computeCoveragePriorityScore(params: {
 }
 
 export async function getNationalCoverageSummary(db: D1Database): Promise<{
+  totalMembers: number;
   totalStates: number;
   statesCovered: number;
   totalLgasTracked: number;
@@ -201,62 +202,55 @@ export async function getNationalCoverageSummary(db: D1Database): Promise<{
   byState: StateCoverageMetric[];
   byCategory: CategoryCoverageMetric[];
 }> {
-  const [memberStateRes, discStateRes, memberCatRes, discCatRes, lgaRes] = await Promise.all([
-    db
-      .prepare(`SELECT state, COUNT(*) AS cnt FROM businesses WHERE status = 'approved' GROUP BY state`)
-      .all<{ state: string; cnt: number }>(),
-    db
-      .prepare(
-        `SELECT state,
-                COUNT(*) AS discovered_cnt,
-                SUM(CASE WHEN lifecycle_status = 'published' AND review_status = 'approved' THEN 1 ELSE 0 END) AS published_cnt
-         FROM discovered_businesses
-         WHERE state IS NOT NULL AND lifecycle_status NOT IN ('duplicate', 'rejected', 'archived', 'confirmed_closed')
-         GROUP BY state`,
-      )
-      .all<{ state: string; discovered_cnt: number; published_cnt: number }>(),
-    db
-      .prepare(`SELECT category, COUNT(*) AS cnt FROM businesses WHERE status = 'approved' GROUP BY category`)
-      .all<{ category: string; cnt: number }>(),
-    db
-      .prepare(
-        `SELECT category,
-                COUNT(*) AS discovered_cnt,
-                SUM(CASE WHEN lifecycle_status = 'published' AND review_status = 'approved' THEN 1 ELSE 0 END) AS published_cnt
-         FROM discovered_businesses
-         WHERE category IS NOT NULL AND lifecycle_status NOT IN ('duplicate', 'rejected', 'archived', 'confirmed_closed')
-         GROUP BY category`,
-      )
-      .all<{ category: string; discovered_cnt: number; published_cnt: number }>(),
-    db
-      .prepare(
-        `SELECT state, lga FROM businesses WHERE status = 'approved' AND lga IS NOT NULL
-         UNION
-         SELECT state, lga FROM discovered_businesses
-         WHERE state IS NOT NULL AND lga IS NOT NULL
-           AND lifecycle_status NOT IN ('duplicate', 'rejected', 'archived', 'confirmed_closed')`,
-      )
-      .all<{ state: string; lga: string }>(),
+  // Count each directory once. Aggregate in SQL to avoid sending individual
+  // listings to the Worker, then reuse the counts for every dashboard breakdown.
+  type Counts = { state: string | null; category: string | null; lga: string | null; cnt: number; published: number };
+  const [members, discoveries] = await Promise.all([
+    db.prepare(
+      `SELECT state, category, lga, COUNT(*) AS cnt, 0 AS published
+       FROM businesses WHERE status = 'approved' GROUP BY state, category, lga`,
+    ).all<Counts>(),
+    db.prepare(
+      `SELECT state, category, lga, COUNT(*) AS cnt,
+              SUM(CASE WHEN lifecycle_status = 'published' AND review_status = 'approved' THEN 1 ELSE 0 END) AS published
+       FROM discovered_businesses
+       WHERE lifecycle_status NOT IN ('duplicate', 'rejected', 'archived', 'confirmed_closed')
+       GROUP BY state, category, lga`,
+    ).all<Counts>(),
   ]);
 
   const memberByState = new Map<string, number>();
-  for (const r of memberStateRes.results ?? []) {
-    memberByState.set(r.state.toLowerCase(), Number(r.cnt) || 0);
-  }
+  const memberByCat = new Map<string, number>();
   const discByState = new Map<string, { discovered: number; published: number }>();
-  for (const r of discStateRes.results ?? []) {
-    discByState.set(r.state.toLowerCase(), {
-      discovered: Number(r.discovered_cnt) || 0,
-      published: Number(r.published_cnt) || 0,
-    });
-  }
-
+  const discByCat = new Map<string, { discovered: number; published: number }>();
   const coveredLgasByState = new Map<string, Set<string>>();
-  for (const r of lgaRes.results ?? []) {
-    const key = r.state.toLowerCase();
-    if (!coveredLgasByState.has(key)) coveredLgasByState.set(key, new Set());
-    coveredLgasByState.get(key)!.add(r.lga.toLowerCase());
+  const allCategoryNames = new Set<string>(DISCOVERY_CATEGORIES);
+  let totalMembers = 0;
+
+  function add(row: Counts, member: boolean) {
+    const state = row.state?.toLowerCase();
+    const category = row.category?.toLowerCase();
+    if (row.category) allCategoryNames.add(row.category);
+    if (state && row.lga) {
+      if (!coveredLgasByState.has(state)) coveredLgasByState.set(state, new Set());
+      coveredLgasByState.get(state)!.add(row.lga.toLowerCase());
+    }
+    if (member) {
+      totalMembers += row.cnt;
+      if (state) memberByState.set(state, (memberByState.get(state) ?? 0) + row.cnt);
+      if (category) memberByCat.set(category, (memberByCat.get(category) ?? 0) + row.cnt);
+    } else {
+      for (const [key, map] of [[state, discByState], [category, discByCat]] as const) {
+        if (!key) continue;
+        const value = map.get(key) ?? { discovered: 0, published: 0 };
+        value.discovered += row.cnt;
+        value.published += row.published;
+        map.set(key, value);
+      }
+    }
   }
+  for (const row of members.results) add(row, true);
+  for (const row of discoveries.results) add(row, false);
 
   let statesCovered = 0;
   let totalLgasTracked = 0;
@@ -296,24 +290,6 @@ export async function getNationalCoverageSummary(db: D1Database): Promise<{
     };
   }).sort((a, b) => b.coverageGapScore - a.coverageGapScore);
 
-  const memberByCat = new Map<string, number>();
-  for (const r of memberCatRes.results ?? []) {
-    memberByCat.set(r.category.toLowerCase(), Number(r.cnt) || 0);
-  }
-  const discByCat = new Map<string, { discovered: number; published: number }>();
-  for (const r of discCatRes.results ?? []) {
-    discByCat.set(r.category.toLowerCase(), {
-      discovered: Number(r.discovered_cnt) || 0,
-      published: Number(r.published_cnt) || 0,
-    });
-  }
-
-  const allCategoryNames = new Set<string>([
-    ...DISCOVERY_CATEGORIES,
-    ...(memberCatRes.results ?? []).map((r) => r.category),
-    ...(discCatRes.results ?? []).map((r) => r.category),
-  ]);
-
   const byCategory: CategoryCoverageMetric[] = Array.from(allCategoryNames)
     .map((cat) => {
       const key = cat.toLowerCase();
@@ -330,6 +306,7 @@ export async function getNationalCoverageSummary(db: D1Database): Promise<{
     .sort((a, b) => a.totalAuthenticListings - b.totalAuthenticListings);
 
   return {
+    totalMembers,
     totalStates: NIGERIA_GEOGRAPHY.length,
     statesCovered,
     totalLgasTracked,
