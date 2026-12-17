@@ -355,7 +355,12 @@ test('OSM endpoint & bounding box guardrails reject missing, editing-API, outsid
   });
   const ql = buildOverpassQuery(validated, { timeoutSeconds: 15, maxSizeBytes: 1_000_000 });
   assert.match(ql, /\[out:json\]\[timeout:15\]\[maxsize:1000000\]\[bbox:6\.420000,3\.400000,6\.450000,3\.450000\]/);
-  assert.match(ql, /out center tags meta 25;/);
+  assert.match(ql, /out body center asc 25;$/);
+  const firstPage = buildOverpassQuery(validated, {
+    timeoutSeconds: 15, maxSizeBytes: 1_000_000,
+    scan: { cycle: 1, cell: 0, after: null },
+  });
+  assert.equal(ql, firstPage);
 });
 
 test('OSM tag classification maps authentic business categories and rejects residential / non-business objects', () => {
@@ -599,6 +604,8 @@ test('OSM adapter handles HTTP 429 (Retry-After), 400/403/404, 5xx, timeouts, ma
 
   // Malformed JSON and missing `elements` rejected cleanly
   assert.throws(() => parseOverpassResponseJson('{not valid json'), /not valid JSON/);
+  assert.throws(() => parseOverpassResponseJson('<html>Service unavailable</html>'), /HTML or XML/);
+  assert.throws(() => parseOverpassResponseJson(''), /empty body/);
   assert.throws(() => parseOverpassResponseJson('{"version":0.6}'), /missing the `elements` array/);
 
   // Oversized response rejected via Content-Length and streaming body
@@ -638,6 +645,8 @@ test('OSM adapter handles HTTP 429 (Retry-After), 400/403/404, 5xx, timeouts, ma
   const fixtureBody = JSON.stringify(buildVictoriaIslandFixture());
   const cachedFetch: typeof fetch = async (_url, init) => {
     fetchCount += 1;
+    const query = new URLSearchParams(String(init?.body)).get('data') ?? '';
+    assert.match(query, /\[maxsize:67108864\]/);
     const headers = init?.headers as Record<string, string>;
     observedUserAgent = headers?.['User-Agent'] ?? '';
     return new Response(fixtureBody, {

@@ -52,6 +52,9 @@ export const OSM_ATTRIBUTION: SourceAttribution = {
 const DEFAULT_OSM_USER_AGENT = 'NaijaPagesDiscovery/1.0 (+https://naijapages.com.ng)';
 const DEFAULT_OSM_TIMEOUT_MS = 20_000;
 const DEFAULT_OSM_MAX_RESPONSE_BYTES = 5 * 1024 * 1024; // 5 MiB
+// Overpass limits the memory used to search a tile, independently of the
+// maximum response size the Worker will accept for a single page.
+const OVERPASS_QUERY_MAX_BYTES = 64 * 1024 * 1024;
 const OSM_CACHE_TTL_SECONDS = 900; // 15 minutes
 const MAX_CONCURRENT_OSM_REQUESTS = 1;
 
@@ -142,8 +145,8 @@ export function buildOverpassQuery(
   const { south, west, north, east } = request.bbox;
   const timeoutSec = Math.min(30, Math.max(5, Math.trunc(opts.timeoutSeconds ?? 15)));
   const maxSizeBytes = Math.min(
-    10 * 1024 * 1024,
-    Math.max(256 * 1024, Math.trunc(opts.maxSizeBytes ?? DEFAULT_OSM_MAX_RESPONSE_BYTES)),
+    OVERPASS_QUERY_MAX_BYTES,
+    Math.max(256 * 1024, Math.trunc(opts.maxSizeBytes ?? OVERPASS_QUERY_MAX_BYTES)),
   );
   const serverLimit = Math.min(500, Math.max(1, request.maxResults));
   const bboxStr = `${south.toFixed(6)},${west.toFixed(6)},${north.toFixed(6)},${east.toFixed(6)}`;
@@ -164,7 +167,7 @@ export function buildOverpassQuery(
     '(',
     ...scanSelectors(filters, opts.scan?.after ?? null),
     ');',
-    opts.scan ? `out body center asc ${serverLimit};` : `out center tags meta ${serverLimit};`,
+    `out body center asc ${serverLimit};`,
   ].join('\n');
 }
 
@@ -301,7 +304,11 @@ export function parseOverpassResponseJson(rawText: string): ParsedOverpassPayloa
   try {
     parsed = JSON.parse(rawText);
   } catch (err) {
-    throw new DiscoveryJobError('Overpass response is not valid JSON.', {
+    // Identify common upstream errors without logging arbitrary response data.
+    const reason = !rawText.trim() ? 'empty body'
+      : /^\s*</.test(rawText) ? 'HTML or XML returned by the endpoint'
+      : 'malformed response';
+    throw new DiscoveryJobError(`Overpass response is not valid JSON (${reason}).`, {
       kind: 'permanent',
       code: 'OSM_MALFORMED_JSON',
       cause: err,
@@ -441,7 +448,6 @@ export class OsmDiscoverySourceAdapter implements DiscoverySourceAdapter {
 
     const overpassQl = buildOverpassQuery(request, {
       timeoutSeconds: Math.max(5, Math.floor(timeoutMs / 1000) - 2),
-      maxSizeBytes: maxResponseBytes,
       scan: opts.scan,
     });
     const cacheKey = buildCacheKey(endpoint, overpassQl);
