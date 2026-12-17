@@ -123,7 +123,7 @@ Environments are strictly separated in `wrangler.toml`:
   - `CORS_ORIGINS = "https://naijapages.com.ng,https://www.naijapages.com.ng"`
   - `REQUIRE_VERIFIED_EMAIL = "true"`
   - `R2_PUBLIC_BASE_URL = ""` (serves public media via same-origin `/api/media/*` until a custom R2 public domain such as `https://media.naijapages.com.ng` is attached)
-  - Only the explicit production environment sets `OSM_OVERPASS_URL = "https://overpass.private.coffee/api/interpreter"` for hourly discovery.
+  - Only the explicit production environment sets `OSM_OVERPASS_URL = "https://maps.vk.com/osm/tools/overpass/api/interpreter"` for hourly discovery.
   - Bindings: `DB` (`naijapages-db-prod`), `MEDIA_BUCKET` (`naijapages-media-prod`), `RATE_LIMIT_KV`, `ASSETS` (`./dist`)
 - **`[env.development]`** (local dev & staging):
   - `APP_ENV = "development"`

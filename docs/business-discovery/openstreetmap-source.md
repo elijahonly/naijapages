@@ -58,7 +58,7 @@ All OSM settings are non-secret Worker environment variables defined in `wrangle
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `OSM_OVERPASS_URL` | Unset outside production | Only `[env.production.vars]` selects the [Private.coffee interpreter](https://overpass.private.coffee/). |
+| `OSM_OVERPASS_URL` | Unset outside production | Only `[env.production.vars]` selects the [VK Maps Overpass interpreter](https://wiki.openstreetmap.org/wiki/Overpass_API#Instances_with_global_data_coverage). |
 | `OSM_USER_AGENT` | `NaijaPagesDiscovery/1.0 (+https://naijapages.com.ng)` | Honest identifying `User-Agent` sent on every request. |
 | `OSM_REQUEST_TIMEOUT_MS` | `20000` | Request abort timeout in milliseconds (clamped to `1000..30000`). |
 | `OSM_MAX_RESPONSE_BYTES` | `5242880` | Maximum response payload size in bytes (5 MiB default, hard-capped at 10 MiB). |
@@ -141,7 +141,7 @@ Therefore:
 
 ## 9. Shared Overpass capacity
 
-The scheduled job requests one page of at most 25 features per hour under the [Private.coffee terms](https://overpass.private.coffee/). Each query allows 64 MiB of server working memory. The Worker still limits each download to 5 MiB by default. Shared service availability can vary. Check the provider's policy before changing endpoints and use dedicated capacity for bulk imports.
+The scheduled job requests one page of at most 25 features per hour under the [VK Maps Overpass usage policy](https://wiki.openstreetmap.org/wiki/Overpass_API#Instances_with_global_data_coverage). Each query allows 64 MiB of server working memory. The Worker still limits each download to 5 MiB by default. Shared service availability can vary. Check the provider's policy before changing endpoints and use dedicated capacity for bulk imports.
 
 **Migration path for nationwide Nigerian coverage:**
 1. **Regional OSM extracts (Recommended first step at scale):** Download periodic Nigeria `.osm.pbf` extracts from Geofabrik (`https://download.geofabrik.de/africa/nigeria.html`) and process them offline/in batch pipelines into staged discovery imports with zero Overpass query load.

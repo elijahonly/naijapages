@@ -304,6 +304,15 @@ export function parseOverpassResponseJson(rawText: string): ParsedOverpassPayloa
   try {
     parsed = JSON.parse(rawText);
   } catch (err) {
+    // An unavailable Overpass backend can return an OSM3S error page with
+    // HTTP 200. Let the queue retry the same page, never treat it as empty.
+    if (rawText.includes('<title>OSM3S Response</title>') && /runtime error:/i.test(rawText)) {
+      throw new DiscoveryJobError('Overpass backend reported a runtime error.', {
+        kind: 'transient',
+        code: 'OSM_RUNTIME_ERROR',
+        retryAfterSeconds: 120,
+      });
+    }
     // Identify common upstream errors without logging arbitrary response data.
     const reason = !rawText.trim() ? 'empty body'
       : /^\s*</.test(rawText) ? 'HTML or XML returned by the endpoint'

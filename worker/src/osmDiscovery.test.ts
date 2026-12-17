@@ -606,6 +606,22 @@ test('OSM adapter handles HTTP 429 (Retry-After), 400/403/404, 5xx, timeouts, ma
   assert.throws(() => parseOverpassResponseJson('{not valid json'), /not valid JSON/);
   assert.throws(() => parseOverpassResponseJson('<html>Service unavailable</html>'), /HTML or XML/);
   assert.throws(() => parseOverpassResponseJson(''), /empty body/);
+  await assert.rejects(
+    () => osmSourceAdapter.discover({ bbox: VICTORIA_ISLAND_BBOX }, baseEnv, {
+      fetchImpl: async () => new Response(
+        '<html><title>OSM3S Response</title><p>runtime error: open64: Unix_Socket::7</p></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      ),
+    }),
+    (err: unknown) => {
+      const classified = osmSourceAdapter.classifyError(err);
+      assert.equal(classified.code, 'OSM_RUNTIME_ERROR');
+      assert.equal(classified.retryable, true);
+      assert.equal(classified.retryAfterSeconds, 120);
+      assert.doesNotMatch(classified.safeMessage, /Unix_Socket/);
+      return true;
+    },
+  );
   assert.throws(() => parseOverpassResponseJson('{"version":0.6}'), /missing the `elements` array/);
 
   // Oversized response rejected via Content-Length and streaming body
