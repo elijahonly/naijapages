@@ -123,6 +123,7 @@ Environments are strictly separated in `wrangler.toml`:
   - `CORS_ORIGINS = "https://naijapages.com.ng,https://www.naijapages.com.ng"`
   - `REQUIRE_VERIFIED_EMAIL = "true"`
   - `R2_PUBLIC_BASE_URL = ""` (serves public media via same-origin `/api/media/*` until a custom R2 public domain such as `https://media.naijapages.com.ng` is attached)
+  - Only the explicit production environment sets `OSM_OVERPASS_URL = "https://maps.vk.com/osm/tools/overpass/api/interpreter"` for hourly discovery.
   - Bindings: `DB` (`naijapages-db-prod`), `MEDIA_BUCKET` (`naijapages-media-prod`), `RATE_LIMIT_KV`, `ASSETS` (`./dist`)
 - **`[env.development]`** (local dev & staging):
   - `APP_ENV = "development"`
@@ -142,7 +143,6 @@ Never commit these values to git or `wrangler.toml`:
 - `RESEND_API_KEY`
 - `EMAIL_FROM`
 - `BOOTSTRAP_ADMIN_EMAIL`
-- `OSM_OVERPASS_URL` for nationwide discovery, using a self-hosted or authorised service that permits systematic scans
 - `GEMINI_API_KEY` for optional review assistance, with a separate switch and daily call limit under Business Intelligence
 
 [Production bot setup](business-discovery/architecture-and-operations.md#production-setup) covers migration 0007, live verification, source permission, the two schedules and pausing.
