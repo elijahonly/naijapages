@@ -21,6 +21,7 @@ import type { Bindings } from '../../../types';
 import { classifyDiscoveryError, DiscoveryJobError } from '../errors';
 import { advanceScan, scanSelectors, type ScanCursor } from '../nationalScan';
 import { validateSafeExternalFetchUrl } from '../normalization';
+import { readSnapshotPage } from './osmSnapshot';
 import {
   normalizeOsmElement,
   validateOsmQueryRequest,
@@ -151,15 +152,9 @@ export function buildOverpassQuery(
   const serverLimit = Math.min(500, Math.max(1, request.maxResults));
   const bboxStr = `${south.toFixed(6)},${west.toFixed(6)},${north.toFixed(6)},${east.toFixed(6)}`;
 
+  // Group tag families so a resumed page needs at most six selectors, not 27.
   const filters = [
-    '["shop"]["name"]',
-    '["amenity"]["name"]',
-    '["office"]["name"]',
-    '["craft"]["name"]',
-    '["tourism"]["name"]',
-    '["healthcare"]["name"]',
-    '["leisure"]["name"]',
-    '["industrial"]["name"]',
+    '["name"][~"^(shop|amenity|office|craft|tourism|healthcare|leisure|industrial)$"~"."]',
     '["building"~"^(hotel|hospital|clinic|school|college|university|kindergarten|supermarket|retail|kiosk|commercial|office|industrial|warehouse|service|bakehouse|restaurant)$"]["name"]',
   ];
   return [
@@ -441,6 +436,92 @@ export class OsmDiscoverySourceAdapter implements DiscoverySourceAdapter {
     const request = this.validateQuery(rawRequest);
     const endpoint = resolveOsmEndpoint(env, request.endpointUrl);
     const now = opts.now ?? Date.now();
+    let parsed: ParsedOverpassPayload;
+    let cached = false;
+    let snapshot: SourceDiscoveryBatchResult['snapshot'];
+    try {
+      ({ parsed, cached } = await this.fetchPage(request, endpoint, env, opts, now));
+    } catch (error) {
+      // Only the approved national schedule may fall back. Do not mask bad
+      // configuration, malformed queries, redirects or explicit denials.
+      if (!opts.scan || request.endpointUrl || env.OSM_SNAPSHOT_FALLBACK !== 'true' ||
+          !env.ASSETS || !(error instanceof DiscoveryJobError) ||
+          !['OSM_TIMEOUT', 'OSM_NETWORK_ERROR', 'OSM_RUNTIME_ERROR', 'OSM_INCOMPLETE_RESPONSE',
+            'OSM_RATE_LIMITED', 'OSM_HTTP_500', 'OSM_HTTP_502', 'OSM_HTTP_503', 'OSM_HTTP_504',
+            'OSM_RESPONSE_TOO_LARGE'].includes(error.code)) throw error;
+      try {
+        parsed = await readSnapshotPage(env.ASSETS, opts.scan, request.bbox, request.maxResults, now);
+        snapshot = { asOf: parsed.sourceDataTimestamp!, reason: error.code };
+      } catch {
+        throw new DiscoveryJobError('Overpass failed (' + error.code + ') and the OSM snapshot is unavailable.', {
+          kind: 'transient', code: 'OSM_SNAPSHOT_UNAVAILABLE', retryAfterSeconds: error.retryAfterSeconds,
+        });
+      }
+    }
+
+    const nextScan = opts.scan
+      ? advanceScan(opts.scan, parsed.elements, request.maxResults)
+      : undefined;
+    const candidates: NormalizedDiscoveredCandidate[] = [];
+    const seenIds = new Set<string>();
+    const rejectionReasons: Record<string, number> = {};
+    let rejectedCount = 0;
+    let truncated = false;
+
+    for (const element of parsed.elements) {
+      if (candidates.length >= request.maxResults) {
+        truncated = true;
+        break;
+      }
+
+      const norm = normalizeOsmElement(element, {
+        country: request.country,
+        nationalScan: Boolean(opts.scan),
+        stateHint: request.state,
+        lgaHint: request.lga,
+        categoryFilter: request.category,
+      });
+
+      if (!norm.ok) {
+        rejectedCount += 1;
+        rejectionReasons[norm.reason] = (rejectionReasons[norm.reason] ?? 0) + 1;
+        continue;
+      }
+
+      if (seenIds.has(norm.candidate.sourceRecordId)) {
+        rejectedCount += 1;
+        rejectionReasons.duplicate_in_response =
+          (rejectionReasons.duplicate_in_response ?? 0) + 1;
+        continue;
+      }
+
+      if (snapshot) {
+        norm.candidate.rawSourceData.osmSnapshotAsOf = new Date(snapshot.asOf).toISOString();
+      }
+      seenIds.add(norm.candidate.sourceRecordId);
+      candidates.push(norm.candidate);
+    }
+
+    return {
+      sourceId: this.id,
+      endpoint,
+      retrievedAt: now,
+      sourceDataTimestamp: parsed.sourceDataTimestamp,
+      nextScan,
+      snapshot,
+      totalRawElements: parsed.elements.length,
+      candidates,
+      rejectedCount,
+      rejectionReasons,
+      truncated,
+      cached,
+    };
+  }
+
+  private async fetchPage(
+    request: DiscoveryQueryRequest, endpoint: string, env: Partial<Bindings>,
+    opts: DiscoverySourceAdapterOptions, now: number,
+  ) {
     const timeoutMs = parsePositiveInt(
       env.OSM_REQUEST_TIMEOUT_MS,
       DEFAULT_OSM_TIMEOUT_MS,
@@ -555,61 +636,7 @@ export class OsmDiscoverySourceAdapter implements DiscoverySourceAdapter {
       }
     }
 
-    const parsed = payload ?? parseOverpassResponseJson(rawText);
-
-    const nextScan = opts.scan
-      ? advanceScan(opts.scan, parsed.elements, request.maxResults)
-      : undefined;
-    const candidates: NormalizedDiscoveredCandidate[] = [];
-    const seenIds = new Set<string>();
-    const rejectionReasons: Record<string, number> = {};
-    let rejectedCount = 0;
-    let truncated = false;
-
-    for (const element of parsed.elements) {
-      if (candidates.length >= request.maxResults) {
-        truncated = true;
-        break;
-      }
-
-      const norm = normalizeOsmElement(element, {
-        country: request.country,
-        nationalScan: Boolean(opts.scan),
-        stateHint: request.state,
-        lgaHint: request.lga,
-        categoryFilter: request.category,
-      });
-
-      if (!norm.ok) {
-        rejectedCount += 1;
-        rejectionReasons[norm.reason] = (rejectionReasons[norm.reason] ?? 0) + 1;
-        continue;
-      }
-
-      if (seenIds.has(norm.candidate.sourceRecordId)) {
-        rejectedCount += 1;
-        rejectionReasons.duplicate_in_response =
-          (rejectionReasons.duplicate_in_response ?? 0) + 1;
-        continue;
-      }
-
-      seenIds.add(norm.candidate.sourceRecordId);
-      candidates.push(norm.candidate);
-    }
-
-    return {
-      sourceId: this.id,
-      endpoint,
-      retrievedAt: now,
-      sourceDataTimestamp: parsed.sourceDataTimestamp,
-      nextScan,
-      totalRawElements: parsed.elements.length,
-      candidates,
-      rejectedCount,
-      rejectionReasons,
-      truncated,
-      cached,
-    };
+    return { parsed: payload ?? parseOverpassResponseJson(rawText), cached };
   }
 }
 

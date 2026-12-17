@@ -1379,8 +1379,10 @@ test('Hourly scan does not skip a full page, a rejected last row, in-flight work
       return makeOverpassResponse([{ type: 'way', id: 1, center: { lat: 5.54, lon: 7.48 },
         tags: { name: 'Abia Books', shop: 'books' } }]);
     });
-    assert.match(query, /node\["shop"\]\["name"\]\(if:id\(\) > 11000000001\)/);
-    assert.match(query, /way\["shop"\]\["name"\];/);
+    assert.ok(query.includes('node["name"][~"^(shop|'));
+    assert.ok(query.includes('(if:id() > 11000000001)'));
+    assert.ok(query.includes('way["name"][~"^(shop|'));
+    assert.equal(query.split('\n').filter(line => line.startsWith('  ')).length, 6);
     assert.equal((await readNationalScan(DB)).cursor.cell, 1);
     assert.equal((await tick(4)).createdJobIds.length, 0);
     await tick(5);
@@ -1476,4 +1478,92 @@ test('Website verification excludes maps, social profiles and redirects to them'
     assert.deepEqual(probe.detectedSignals, ['excluded_website']);
   }
   assert.equal(calls, 1);
+});
+
+test('A scheduled 504 uses the same OSM identities, preserves richer data and resumes on live recovery', async () => {
+  const start = Date.UTC(2026, 11, 17, 11);
+  const bbox = nationalGrid[0];
+  let assetReads = 0;
+  const ctx = await setupE2ED1({
+    OSM_SNAPSHOT_FALLBACK: 'true',
+    ASSETS: { async fetch(req: Request) {
+      assetReads++;
+      assert.equal(new URL(req.url).pathname, '/api/osm-snapshot/0.json');
+      return Response.json({ schema: 1, asOf: '2026-12-16T21:21:18Z', ...bbox, rows: [
+        ['node', 4, 5.525, 7.49, 'Old name', 'shop', 'bakery'],
+        ['node', 5, 5.529, 7.49, 'Abia Pharmacy', 'amenity', 'pharmacy'],
+        ['way', 1, 5.528, 7.49, 'Abia Books', 'shop', 'books'],
+        ['relation', 9, 5.530, 7.49, 'Abia Hotel', 'tourism', 'hotel'],
+      ] });
+    } } as unknown as Fetcher,
+  });
+  const { DB } = ctx.env;
+  const page = async (hour: number, fetchImpl: typeof fetch) => {
+    const scheduledTime = start + hour * 3600000;
+    const tick = await handleDiscoveryScheduled({ cron: DISCOVERY_CRON, scheduledTime }, ctx.env);
+    assert.equal(tick.createdJobIds.length, 1);
+    const run = await handleDiscoveryQueueBatch(
+      buildQueueBatch(ctx.sentMessages.splice(0)).batch, ctx.env, undefined,
+      { now: scheduledTime + 500, fetchImpl, skipCache: true },
+    );
+    assert.equal(run.results[0].outcome, 'completed');
+    return DB.prepare('SELECT accepted_count,duplicate_count,error_message FROM discovery_jobs WHERE id=?')
+      .bind(tick.createdJobIds[0]).first();
+  };
+  try {
+    await ensureDefaultDiscoverySources(DB, start);
+    await DB.prepare("UPDATE discovery_sources SET permission_status='approved', enabled=1 WHERE id='openstreetmap_overpass'").run();
+    await updateDiscoveryBotSettings(DB, { maxBatchSize: 2 }, ADMIN_ACTOR.email, start);
+    const existing = await osmSourceAdapter.discover({ bbox, maxResults: 1 }, ctx.env, {
+      now: start - 1000, skipCache: true,
+      fetchImpl: async () => makeOverpassResponse([{ type: 'node', id: 4, lat: 5.525, lon: 7.49,
+        tags: { name: 'Abia Bakery', shop: 'bakery', website: 'https://example.org' } }]),
+    });
+    await ingestDiscoveredCandidates(DB, { attribution: OSM_ATTRIBUTION, candidates: existing.candidates,
+      retrievedAt: start - 1000 });
+    const outage = async () => new Response('Gateway timeout', { status: 504 });
+    const first = await page(0, outage);
+    assert.equal(first?.accepted_count, 1);
+    assert.equal(first?.duplicate_count, 1);
+    assert.match(String(first?.error_message), /OSM snapshot .*OSM_HTTP_504/);
+    const original = await DB.prepare("SELECT * FROM discovered_businesses WHERE source_record_id='node/4'").first();
+    assert.equal(original?.name, 'Abia Bakery');
+    assert.equal(original?.last_seen_at, start - 1000);
+    assert.match(String(original?.website), /example.org/);
+    assert.deepEqual((await readNationalScan(DB)).cursor.after, { type: 'node', id: 5 });
+    const second = await page(1, outage);
+    assert.equal(second?.accepted_count, 2);
+    assert.deepEqual((await readNationalScan(DB)).cursor.after, { type: 'relation', id: 9 });
+    await page(2, async (_url, init) => {
+      const query = new URLSearchParams(String(init?.body)).get('data') ?? '';
+      assert.match(query, /relation.*id\(\) > 9/);
+      assert.doesNotMatch(query, /  (node|way)\[/);
+      return makeOverpassResponse([]);
+    });
+    assert.equal(assetReads, 2);
+    assert.equal((await readNationalScan(DB)).cursor.cell, 1);
+    assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM discovered_businesses').first())?.n, 4);
+    assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM businesses').first())?.n, 0);
+  } finally { await ctx.dispose(); }
+});
+
+test('Snapshot fallback rejects missing data and never masks manual errors, provider denials or invalid requests', async () => {
+  const scan = { cycle: 1, cell: 0, after: null };
+  const request = { bbox: nationalGrid[0], maxResults: 2 };
+  let reads = 0;
+  const env = {
+    OSM_SNAPSHOT_FALLBACK: 'true', OSM_OVERPASS_URL: 'https://overpass.example.org/api/interpreter',
+    ASSETS: { async fetch() { reads++; return new Response('<html/>', { headers: { 'content-type': 'text/html' } }); } } as unknown as Fetcher,
+  };
+  const unavailable = async () => new Response('', { status: 504 });
+  for (const status of [400, 403, 404]) {
+    await assert.rejects(osmSourceAdapter.discover(request, env,
+      { scan, fetchImpl: async () => new Response('', { status }) }), new RegExp('HTTP ' + status));
+  }
+  await assert.rejects(osmSourceAdapter.discover(request, env, { fetchImpl: unavailable }), /504/);
+  await assert.rejects(osmSourceAdapter.discover({ ...request, endpointUrl: env.OSM_OVERPASS_URL },
+    env, { scan, fetchImpl: unavailable }), /504/);
+  assert.equal(reads, 0);
+  await assert.rejects(osmSourceAdapter.discover(request, env, { scan, fetchImpl: unavailable }), /snapshot is unavailable/);
+  assert.equal(reads, 1);
 });

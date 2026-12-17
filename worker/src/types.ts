@@ -47,6 +47,7 @@ export interface Bindings {
 
   // OpenStreetMap Overpass connector configuration (non-secret; empty URL by default)
   OSM_OVERPASS_URL?: string;
+  OSM_SNAPSHOT_FALLBACK?: string;
   OSM_USER_AGENT?: string;
   OSM_REQUEST_TIMEOUT_MS?: string;
   OSM_MAX_RESPONSE_BYTES?: string;

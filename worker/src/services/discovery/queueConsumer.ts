@@ -334,6 +334,7 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
       candidates: batchResult.candidates,
       retrievedAt: batchResult.retrievedAt,
       sourceDataTimestamp: batchResult.sourceDataTimestamp,
+      insertOnly: Boolean(batchResult.snapshot),
     });
 
     await recordSourceCircuitSuccess(ctx.env.DB, job.sourceId, batchResult.retrievedAt);
@@ -362,6 +363,9 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
       nextScan: batchResult.nextScan,
       partial: batchResult.truncated,
       note:
+        (batchResult.snapshot
+          ? `OSM snapshot ${new Date(batchResult.snapshot.asOf).toISOString()} after ${batchResult.snapshot.reason}. `
+          : '') +
         `Source "${adapter.id}" processed ${batchResult.totalRawElements} elements ` +
         `(accepted=${ingestSummary.acceptedCount}, duplicates=${ingestSummary.duplicateCount}, ` +
         `updated=${ingestSummary.updatedCount}, rejected=${batchResult.rejectedCount + ingestSummary.rejectedCount}, ` +

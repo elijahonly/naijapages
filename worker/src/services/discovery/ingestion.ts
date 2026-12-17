@@ -879,6 +879,7 @@ export async function ingestDiscoveredCandidates(
     candidates: NormalizedDiscoveredCandidate[];
     retrievedAt: number;
     sourceDataTimestamp?: number | null;
+    insertOnly?: boolean;
   },
 ): Promise<IngestCandidatesSummary> {
   const { attribution, candidates, retrievedAt } = params;
@@ -1100,6 +1101,9 @@ export async function ingestDiscoveredCandidates(
 
     // Repeated import of the same (source_id, source_record_id): never create a duplicate row.
     duplicateCount += 1;
+    // The compact offline extract omits fields and may be older than live data.
+    // Never remove richer fields or refresh last_seen_at from a replayed snapshot.
+    if (params.insertOnly) continue;
 
     // Self-heal missing initial evidence if an older record somehow had 0 evidence rows.
     const evCountRow = await db
