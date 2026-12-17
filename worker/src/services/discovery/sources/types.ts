@@ -90,6 +90,7 @@ export interface SourceHealthCheckResult {
 
 export interface SourceDiscoveryBatchResult {
   nextScan?: import('../nationalScan').ScanCursor;
+  snapshot?: { asOf: number; reason: string };
   sourceId: string;
   endpoint: string;
   retrievedAt: number;

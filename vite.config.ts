@@ -5,6 +5,7 @@ import {defineConfig, type Plugin} from 'vite';
 import firebaseConfig from './firebase-applet-config.json' with {type: 'json'};
 import {buildCsp, securityHeaders} from './config/security-headers.ts';
 import {buildRobots, buildSitemap} from './config/seo-routes.ts';
+import {osmSnapshotPlugin} from './config/osm-snapshot.ts';
 
 /**
  * Production-only hardening: a Content-Security-Policy <meta> tag in index.html and a
@@ -71,7 +72,7 @@ function seoPlugin(): Plugin {
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss(), securityPlugin(), seoPlugin()],
+    plugins: [react(), tailwindcss(), securityPlugin(), seoPlugin(), osmSnapshotPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

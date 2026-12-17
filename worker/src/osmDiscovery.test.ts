@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { brotliDecompressSync } from 'node:zlib';
+import { compareMarkers, nationalGrid } from './services/discovery/nationalScan';
+import type { SnapshotTile } from './services/discovery/sources/osmSnapshot';
 import path from 'node:path';
 import { getPlatformProxy } from 'wrangler';
 import {
@@ -958,4 +961,41 @@ test('End-to-end OSM queue execution stores unverified candidates, ODbL evidence
   } finally {
     await proxy.dispose();
   }
+});
+
+test('Nigeria OSM extract covers every scan area in cursor order and supports a full outage page', async () => {
+  const archive = fs.readFileSync('worker/osm/nigeria.json.br');
+  const { asOf, cells } = JSON.parse(brotliDecompressSync(archive).toString('utf8')) as {
+    asOf: string; cells: Omit<SnapshotTile, 'asOf' | 'schema'>[];
+  };
+  assert.equal(cells.length, nationalGrid.length);
+  let count = 0;
+  for (const [cell, tile] of cells.entries()) {
+    const box = nationalGrid[cell];
+    assert.equal(tile.south, box.south);
+    assert.equal(tile.west, box.west);
+    let previous: { type: string; id: number } | null = null;
+    for (const row of tile.rows) {
+      const [type, id, lat, lon, name, key, value] = row;
+      assert.equal(row.length, 7);
+      assert.ok(name && key && value);
+      assert.ok(compareMarkers({ type, id }, previous) > 0);
+      assert.ok(lat >= box.south && lat < box.north && lon >= box.west && lon < box.east);
+      previous = { type, id };
+      count++;
+    }
+  }
+  assert.ok(count > 10000);
+  const result = await osmSourceAdapter.discover({ bbox: nationalGrid[0], maxResults: 25 }, {
+    OSM_OVERPASS_URL: FIXTURE_ENDPOINT,
+    OSM_SNAPSHOT_FALLBACK: 'true',
+    ASSETS: { fetch: async () => Response.json({ schema: 1, asOf, ...cells[0] }) } as unknown as Fetcher,
+  }, {
+    scan: { cycle: 1, cell: 0, after: null }, now: Date.parse(asOf) + 1000,
+    fetchImpl: async () => new Response('', { status: 504 }),
+  });
+  assert.equal(result.totalRawElements, 25);
+  assert.ok(result.candidates.length > 0);
+  assert.equal(result.snapshot?.asOf, Date.parse(asOf));
+  assert.deepEqual(result.nextScan?.after, { type: cells[0].rows[24][0], id: cells[0].rows[24][1] });
 });

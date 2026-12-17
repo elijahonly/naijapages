@@ -83,6 +83,11 @@ function rank(marker: Marker) {
   return index;
 }
 
+export function compareMarkers(current: Marker, previous: Marker | null): number {
+  const order = rank(current);
+  return previous ? (order - rank(previous)) || (current.id - previous.id) : 1;
+}
+
 // Overpass orders nodes, ways and relations separately. IDs from different
 // element types overlap, so a numeric offset alone would skip businesses.
 export function scanSelectors(filters: string[], after: Marker | null): string[] {
@@ -100,8 +105,7 @@ export function advanceScan(
   if (elements.length > limit) throw new Error('Overpass page exceeds the requested limit.');
   for (const element of elements) {
     const marker = { type: element.type, id: Number(element.id) };
-    const order = rank(marker);
-    if (previous && (order < rank(previous) || (order === rank(previous) && marker.id <= previous.id))) {
+    if (compareMarkers(marker, previous) <= 0) {
       throw new Error('Unordered Overpass page. Scan position unchanged.');
     }
     previous = marker;

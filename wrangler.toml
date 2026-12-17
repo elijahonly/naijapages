@@ -100,6 +100,7 @@ DISCOVERY_STALE_JOB_TIMEOUT_MS = "900000"
 DISCOVERY_MAX_QUEUED_BACKLOG = "100"
 # One bounded page per hour. Keep credentials out of this public URL.
 OSM_OVERPASS_URL = "https://maps.vk.com/osm/tools/overpass/api/interpreter"
+OSM_SNAPSHOT_FALLBACK = "true"
 GEMINI_MODEL = "gemini-3.1-flash-lite"
 OSM_USER_AGENT = "NaijaPagesDiscovery/1.0 (+https://naijapages.com.ng)"
 OSM_REQUEST_TIMEOUT_MS = "20000"
