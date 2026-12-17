@@ -1013,6 +1013,7 @@ export async function recoverUndispatchedJobs(
     skipDiscovery?: boolean;
     skipMonitoring?: boolean;
     ignoreBackoff?: boolean;
+    recoverLostScheduled?: boolean;
     correlationPrefix?: string;
     now?: number;
   } = {},
@@ -1026,9 +1027,18 @@ export async function recoverUndispatchedJobs(
     ? ''
     : 'AND (next_dispatch_after IS NULL OR next_dispatch_after <= ?)';
 
+  // D1 can be unavailable for longer than the queue delivery window. A job
+  // sent just before the outage can then stay queued forever, blocking its
+  // cursor. Wait well past the ten-minute retry cap, reuse the original job
+  // and let the atomic claim guard against a late duplicate message.
+  const lostDelivery = opts.recoverLostScheduled
+    ? `OR (dispatch_status = 'dispatched' AND updated_at <= ?
+           AND (idempotency_key GLOB 'ng-grid-v1:*' OR idempotency_key GLOB 'monitor:*'))`
+    : '';
   let rows: Array<{ id: string; monitoring_record_id: string | null }> = [];
   try {
     const binds: unknown[] = [];
+    if (opts.recoverLostScheduled) binds.push(now - 60 * 60_000);
     if (!opts.ignoreBackoff) binds.push(now);
     binds.push(limit);
 
@@ -1037,7 +1047,9 @@ export async function recoverUndispatchedJobs(
         `SELECT id, monitoring_record_id
          FROM discovery_jobs
          WHERE status = 'queued'
-           AND dispatch_status IN ${statuses}
+           AND (dispatch_status IN ${statuses} ${lostDelivery})
+           ${opts.skipMonitoring ? 'AND monitoring_record_id IS NULL' : ''}
+           ${opts.skipDiscovery ? 'AND monitoring_record_id IS NOT NULL' : ''}
            ${backoffClause}
          ORDER BY priority ASC, created_at ASC
          LIMIT ?`,

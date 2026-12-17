@@ -172,6 +172,7 @@ export async function handleDiscoveryScheduled(
   const outboxRecovery = await recoverUndispatchedJobs(env.DB, env.DISCOVERY_QUEUE, {
     limit: Math.max(1, config.maxJobsPerRun),
     includePausedDeferred: true,
+    recoverLostScheduled: national || verification,
     skipDiscovery: !discover,
     skipMonitoring: !monitor,
     correlationPrefix: `outbox:${utcDateKey}`,

@@ -53,7 +53,6 @@ export async function getAdminDiscoveryOverview(db: D1Database, env?: Bindings) 
   const now = Date.now();
 
   const [
-    memberCountRow,
     discCountsRow,
     reviewCountsRow,
     jobCountsRow,
@@ -64,9 +63,6 @@ export async function getAdminDiscoveryOverview(db: D1Database, env?: Bindings) 
     coverage,
     settings,
   ] = await Promise.all([
-    db
-      .prepare(`SELECT COUNT(*) AS cnt FROM businesses WHERE status = 'approved'`)
-      .first<{ cnt: number }>(),
     db
       .prepare(
         `SELECT
@@ -212,7 +208,7 @@ export async function getAdminDiscoveryOverview(db: D1Database, env?: Bindings) 
   } catch { /* Omit both endpoint details and credentials from the UI. */ }
   const usage = await db.prepare('SELECT calls FROM discovery_ai_usage WHERE utc_day = ?')
     .bind(new Date(now).toISOString().slice(0, 10)).first<{ calls: number }>().catch(() => null);
-  const memberListings = Number(memberCountRow?.cnt ?? 0);
+  const memberListings = coverage.totalMembers;
   const publishedBotListings = Number(discCountsRow?.published_count ?? 0);
 
   return {

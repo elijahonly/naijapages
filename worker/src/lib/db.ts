@@ -4,6 +4,7 @@ export interface DbHealthResult {
   tableCount: number;
   latencyMs: number;
   error?: string;
+  retryAt?: string;
 }
 
 /**
@@ -46,12 +47,14 @@ export async function checkD1Health(db: D1Database | undefined): Promise<DbHealt
       latencyMs: Date.now() - started,
     };
   } catch (err) {
+    const quota = err instanceof Error && /exceeded D1.*daily row (read|write) limit/i.test(err.message);
     return {
       connected: false,
       schemaReady: false,
       tableCount: 0,
       latencyMs: Date.now() - started,
-      error: err instanceof Error ? err.message : 'D1 check failed',
+      error: quota ? 'D1 daily row limit reached' : 'D1 check failed',
+      ...(quota ? { retryAt: new Date((Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000).toISOString() } : {}),
     };
   }
 }

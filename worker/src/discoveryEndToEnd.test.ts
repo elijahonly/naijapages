@@ -3,7 +3,7 @@
  * for the repaired & production-hardened NaijaPages Business Discovery, Verification,
  * Deduplication, Controlled Publishing, Monitoring, and Operational Recovery system.
  *
- * Strictly zero live external HTTP calls: uses Miniflare local D1 with migrations 0001..0007,
+ * Strictly zero live external HTTP calls: uses Miniflare local D1 with migrations 0001..0008,
  * deterministic in-memory fetch fixtures, and an in-memory Cloudflare Queue harness.
  */
 import test from 'node:test';
@@ -60,6 +60,7 @@ const MIGRATION_FILES = [
   'worker/migrations/0005_discovery_intelligence_monitoring.sql',
   'worker/migrations/0006_discovery_production_hardening.sql',
   'worker/migrations/0007_national_business_bots.sql',
+  'worker/migrations/0008_discovery_read_budget.sql',
 ];
 
 const MIGRATION_SQLS = MIGRATION_FILES.map((file) =>
@@ -1566,4 +1567,93 @@ test('Snapshot fallback rejects missing data and never masks manual errors, prov
   assert.equal(reads, 0);
   await assert.rejects(osmSourceAdapter.discover(request, env, { scan, fetchImpl: unavailable }), /snapshot is unavailable/);
   assert.equal(reads, 1);
+});
+
+test('A lost scheduled delivery resumes its exact page after a database outage, even if the first message arrives late', async () => {
+  const ctx = await setupE2ED1();
+  const { DB } = ctx.env;
+  const start = Date.UTC(2026, 11, 18);
+  const tick = (delta: number) => handleDiscoveryScheduled(
+    { cron: DISCOVERY_CRON, scheduledTime: start + delta }, ctx.env,
+  );
+  try {
+    await ensureDefaultDiscoverySources(DB, start);
+    await DB.prepare("UPDATE discovery_sources SET permission_status='approved', enabled=1 WHERE id='openstreetmap_overpass'").run();
+    const first = await tick(0);
+    const jobId = first.createdJobIds[0];
+    assert.ok(jobId);
+    const original = ctx.sentMessages.shift()!;
+    assert.equal((await tick(600_000)).enqueuedJobIds.length, 0);
+    await updateDiscoveryBotSettings(DB, { discoveryPaused: true }, ADMIN_ACTOR.email, start);
+    assert.equal((await tick(3_600_000)).enqueuedJobIds.length, 0);
+    await updateDiscoveryBotSettings(DB, { discoveryPaused: false }, ADMIN_ACTOR.email, start);
+    const recovery = await tick(7_200_000);
+    assert.deepEqual(recovery.recoveredOutboxJobIds, [jobId]);
+    assert.equal(recovery.createdJobIds.length, 0);
+    assert.equal(ctx.sentMessages.length, 1);
+    assert.equal((await tick(7_201_000)).enqueuedJobIds.length, 0);
+    const run = await handleDiscoveryQueueBatch(
+      buildQueueBatch([...ctx.sentMessages, original]).batch, ctx.env, undefined,
+      { now: start + 7_202_000, skipCache: true, fetchImpl: async () => makeOverpassResponse([]) },
+    );
+    assert.deepEqual(run.results.map(r => r.outcome), ['completed', 'skipped_completed']);
+    assert.equal((await readNationalScan(DB)).cursor.cell, 1);
+  } finally { await ctx.dispose(); }
+});
+
+test('Member matching shares directory reads per batch and preserves separate state, phone and domain matches', async () => {
+  const ctx = await setupE2ED1();
+  const { DB } = ctx.env;
+  const now = Date.UTC(2026, 11, 18);
+  try {
+    await ensureDefaultDiscoverySources(DB, now);
+    await DB.prepare("UPDATE discovery_sources SET permission_status='approved', enabled=1 WHERE id='openstreetmap_overpass'").run();
+    await DB.prepare("INSERT INTO user (id,email,created_at,updated_at) VALUES ('owner','owner@example.ng',0,0)").run();
+    const page = await osmSourceAdapter.discover({ bbox: nationalGrid[0], state: 'Abia', maxResults: 3 }, ctx.env, {
+      now, skipCache: true, fetchImpl: async () => makeOverpassResponse([
+        { type: 'node', id: 31, lat: 5.53, lon: 7.48, tags: { name: 'Mint Garden', shop: 'bakery', phone: '+2348034441234' } },
+        { type: 'node', id: 32, lat: 5.54, lon: 7.48, tags: { name: 'Nneka Books', shop: 'books', website: 'https://books.example.ng/' } },
+        { type: 'node', id: 33, lat: 5.55, lon: 7.48, tags: { name: 'Cloud Nine', tourism: 'hotel' } },
+      ]),
+    });
+    assert.equal(page.candidates.length, 3);
+    const member = DB.prepare(`INSERT INTO businesses
+      (id, owner_id, name, category, state, lga, address, phone, secondary_phone, website, google_map_url, status, created_at, updated_at)
+      VALUES (?, 'owner', ?, 'Other', ?, 'Town', 'Market road', '', ?, ?, '', ?, 0, 0)`);
+    await DB.batch([
+      member.bind('phone', 'Mint Garden', 'Lagos', page.candidates[0].phone, null, 'approved'),
+      member.bind('website', 'Nneka Books', 'Kano', null, 'https://WWW.BOOKS.example.ng/find', 'approved'),
+      member.bind('state', 'Cloud Nine', 'ABIA', null, null, 'approved'),
+      member.bind('hidden', 'Cloud Nine', 'Abia', null, null, 'removed'),
+    ]);
+    let stateReads = 0;
+    let contactReads = 0;
+    const tracked = {
+      prepare(sql: string) {
+        if (sql.includes('FROM businesses') && sql.includes('LOWER(state)')) stateReads++;
+        if (sql.includes('FROM businesses') && sql.includes('secondary_phone IN')) contactReads++;
+        return DB.prepare(sql);
+      },
+      batch: DB.batch.bind(DB),
+    } as D1Database;
+    const result = await ingestDiscoveredCandidates(tracked, {
+      attribution: OSM_ATTRIBUTION, candidates: page.candidates, retrievedAt: now,
+    });
+    assert.equal(result.acceptedCount, 3);
+    assert.equal(stateReads, 1);
+    assert.equal(contactReads, 1);
+    const links = await DB.prepare(`SELECT d.source_record_id, l.matched_business_id
+        FROM business_identity_links l JOIN discovered_businesses d ON l.discovered_business_id=d.id
+        WHERE l.matched_business_id IS NOT NULL ORDER BY d.source_record_id`).all();
+    assert.deepEqual(links.results, [
+      { source_record_id: 'node/31', matched_business_id: 'phone' },
+      { source_record_id: 'node/32', matched_business_id: 'website' },
+      { source_record_id: 'node/33', matched_business_id: 'state' },
+    ]);
+    const overview = await getAdminDiscoveryOverview(DB);
+    assert.equal(overview.metrics.memberListings, 3);
+    assert.equal(overview.coverage.byState.find(s => s.state === 'Abia')?.memberListings, 1);
+    assert.equal(overview.coverage.byState.find(s => s.state === 'Abia')?.discoveredCandidates, 3);
+    assert.equal(overview.coverage.byCategory.find(c => c.category === 'Other')?.memberListings, 3);
+  } finally { await ctx.dispose(); }
 });
