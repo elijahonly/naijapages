@@ -771,7 +771,7 @@ export default function DiscoveryIntelligence() {
               {reviewQueue.data.map((item) => {
                 const cand = item.candidate;
                 const isEditing = editingReviewId === item.id;
-                const pct = Math.round(item.confidenceScore * 100);
+                const pct = Math.round(item.confidenceScore * 1000) / 10;
                 return (
                   <Card key={item.id} className="p-4 sm:p-5 space-y-4">
                     {/* Top row */}
@@ -822,9 +822,9 @@ export default function DiscoveryIntelligence() {
                         <div className="w-24 h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 mt-1 overflow-hidden">
                           <div
                             className={`h-full ${
-                              pct >= 80
+                              item.confidenceScore >= settings.autoPublishMinConfidence
                                 ? 'bg-emerald-600'
-                                : pct >= 45
+                                : item.confidenceScore >= settings.reviewMinConfidence
                                   ? 'bg-amber-500'
                                   : 'bg-rose-500'
                             }`}
@@ -1584,7 +1584,9 @@ export default function DiscoveryIntelligence() {
                 Runtime Safety Switches & Verification Thresholds
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Persisted in Cloudflare D1 (`discovery_bot_settings`) and enforced by both the Cron Scheduler and Queue Consumer.
+                {activeSettings.autoPublishEnabled
+                  ? `Automatically publish eligible listings scoring ${Math.round(activeSettings.autoPublishMinConfidence * 1000) / 10}% or higher from at least ${activeSettings.autoPublishMinSources} independent source${activeSettings.autoPublishMinSources === 1 ? '' : 's'}.`
+                  : 'New listings will wait for administrator review.'}
               </p>
             </div>
 
@@ -1610,8 +1612,8 @@ export default function DiscoveryIntelligence() {
               <Toggle
                 checked={activeSettings.autoPublishEnabled}
                 onChange={(v) => setSettingsDraft({ ...activeSettings, autoPublishEnabled: v })}
-                label="Enable High-Confidence Automatic Publishing"
-                description="Disabled by default so every candidate goes to human admin review. Even when enabled, only multi-source high-confidence records with zero conflicts or duplicate flags can auto-publish, and Owner Verified is never granted automatically."
+                label="Automatically approve and publish eligible businesses"
+                description="Listings must meet both minimums below. Suspected duplicates, conflicting evidence and closure notices still require review. Automatic approval never grants Owner Verified."
               />
               <Toggle
                 checked={activeSettings.aiExtractionEnabled}
@@ -1670,24 +1672,25 @@ export default function DiscoveryIntelligence() {
                 />
               </Field>
 
-              <Field label="Auto-Publish Min Confidence (0.50–1.00)">
+              <Field label="Minimum confidence for automatic approval (40–100%)">
                 <input
                   type="number"
-                  step={0.01}
-                  min={0.5}
-                  max={1}
+                  required
+                  step={0.1}
+                  min={40}
+                  max={100}
                   className={inputCls}
-                  value={activeSettings.autoPublishMinConfidence}
+                  value={Math.round(activeSettings.autoPublishMinConfidence * 1000) / 10 || ''}
                   onChange={(e) =>
                     setSettingsDraft({
                       ...activeSettings,
-                      autoPublishMinConfidence: Number(e.target.value) || 0.85,
+                      autoPublishMinConfidence: Math.round(Number(e.target.value) * 10) / 1000,
                     })
                   }
                 />
               </Field>
 
-              <Field label="Auto-Publish Min Corroborating Sources">
+              <Field label="Minimum independent sources (1–10)">
                 <input
                   type="number"
                   min={1}

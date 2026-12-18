@@ -136,8 +136,9 @@ All secrets (e.g., `BETTER_AUTH_SECRET`, optional provider keys) are configured 
    - `listing_verified` — corroborated across ≥ 2 independent sources with zero conflicts
    - `registry_corroborated` — corroborated with an authorised open registry/partner feed
    - `owner_verified` — **ONLY** granted via member ownership claim + admin verification (`isVerified = true`)
-3. **Auto-Publishing Gate**: Requires valid name, category, Nigerian state, location/contact, zero contradictions, zero closure signals, `confidence_score >= autoPublishMinConfidence` (default `0.85`), and `corroborating_source_count >= autoPublishMinSources` (default `2`). Everything else routes to the Admin **Review Queue**.
-4. **Branch-Aware Deduplication**: Records sharing a brand name or domain at distinct physical locations (> 350 m apart, different state/LGA, or distinct street addresses) are classified as `distinct_branch` and never merged.
+3. **Automatic approval** uses both minimums in **Bot Controls**. Enter a percentage from 40 to 100. The API stores a fraction, so 40% is `0.40`. A score of 40% passes a 40% threshold and 39.9% stays in review. Set the source minimum to 1 to allow a single approved source. A fresh installation starts with automatic approval off, 85% confidence and two sources.
+4. Each listing still needs an enabled, approved source, a name, category, Nigerian state, and a location or contact. Conflicts, suspected duplicates, closure signals and active manual reviews prevent automatic approval. Publication never grants an Owner Verified badge.
+5. **Branch-aware deduplication** keeps separate locations distinct. Records sharing a brand name or domain at distinct physical locations (> 350 m apart, different state/LGA, or distinct street addresses) are classified as `distinct_branch` and never merged.
 
 ---
 
