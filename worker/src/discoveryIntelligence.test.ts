@@ -1032,3 +1032,26 @@ test('critical review D1 regressions: ingestion populates review queue + attribu
     await ctx.dispose();
   }
 });
+
+test('40% is inclusive for eligible listings and does not bypass other publishing checks', () => {
+  const fields = { hasName: true, hasCategory: true, hasState: true, hasLocationOrContact: true, hasValidSourcePermission: true };
+  const policy = { autoPublishEnabled: true, autoPublishMinConfidence: 0.40, autoPublishMinSources: 1, reviewMinConfidence: 0.35 };
+  const evaluation = evaluateCandidateAuthenticity([{
+    sourceId: 'directory', sourceType: 'web_directory', evidenceType: 'directory_listing', fieldName: 'name',
+  }]);
+  assert.equal(evaluation.confidenceScore, 0.40);
+  const decide = (score: number) => evaluatePublishingDecision({ ...evaluation, confidenceScore: score }, fields, policy);
+  assert.equal(decide(0.399).allowAutoPublish, false);
+  assert.equal(decide(0.400).allowAutoPublish, true);
+  assert.equal(decide(0.401).allowAutoPublish, true);
+  for (const change of [{ hasValidSourcePermission: false }, { hasPendingDuplicateInvestigation: true },
+    { hasLocationOrContact: false }, { hasName: false }, { hasState: false }, { hasCategory: false }]) {
+    assert.equal(evaluatePublishingDecision(evaluation, { ...fields, ...change }, policy).allowAutoPublish, false);
+  }
+  for (const change of [{ contradictionCount: 1 }, { closureSignalCount: 1 }]) {
+    assert.equal(evaluatePublishingDecision({ ...evaluation, ...change }, fields, policy).allowAutoPublish, false);
+  }
+  for (const change of [{ autoPublishMinSources: 2 }, { autoPublishEnabled: false }, { autoPublishMinConfidence: 0.41 }]) {
+    assert.equal(evaluatePublishingDecision(evaluation, fields, { ...policy, ...change }).allowAutoPublish, false);
+  }
+});

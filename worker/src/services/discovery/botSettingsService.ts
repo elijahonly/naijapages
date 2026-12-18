@@ -111,7 +111,7 @@ export async function updateDiscoveryBotSettings(
     autoPublishEnabled: patch.autoPublishEnabled ?? current.autoPublishEnabled,
     autoPublishMinConfidence: Math.min(
       1,
-      Math.max(0.5, Number(patch.autoPublishMinConfidence ?? current.autoPublishMinConfidence)),
+      Math.max(0.4, Number(patch.autoPublishMinConfidence ?? current.autoPublishMinConfidence)),
     ),
     autoPublishMinSources: Math.min(
       10,

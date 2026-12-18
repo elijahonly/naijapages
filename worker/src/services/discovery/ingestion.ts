@@ -7,7 +7,7 @@
  * - Never writes to the member-submitted `businesses` table.
  * - Never awards an `owner_verified` badge from bot discovery.
  * - Auto-publishing is DISABLED by default (`discovery_bot_settings.auto_publish_enabled = 0`)
- *   and requires explicit opt-in PLUS independent multi-source corroboration, confidence
+ *   and requires explicit opt-in, the configured number of independent sources, the confidence
  *   threshold, required fields, zero conflicts, zero closure signals, and zero pending
  *   duplicate investigations.
  * - Persists new candidate + initial evidence atomically in a single `db.batch()`.
@@ -497,19 +497,12 @@ async function runVerificationAndPublishingGate(
     const authenticity = evaluateCandidateAuthenticity(signals);
 
     // Determine duplicate investigation status
-    const hasExactOrLikelyAgainstBusiness = topMatches.some(
-      (m) =>
-        m.targetKind === 'business' &&
-        (m.classification === 'exact_duplicate' ||
-          m.classification === 'likely_duplicate' ||
-          m.classification === 'possible_duplicate'),
+    // Multiple records from one map are not independent corroboration.
+    const hasPossibleDuplicate = topMatches.some((m) =>
+      m.classification === 'possible_duplicate' ||
+      ((m.classification === 'exact_duplicate' || m.classification === 'likely_duplicate') &&
+        (m.targetKind === 'business' || m.conflicts.length > 0 || authenticity.corroboratingSourceCount < 2)),
     );
-    const hasUncertainDuplicate = topMatches.some(
-      (m) =>
-        m.classification === 'possible_duplicate' ||
-        (m.classification === 'likely_duplicate' && m.conflicts.length > 0),
-    );
-    const hasPossibleDuplicate = hasExactOrLikelyAgainstBusiness || hasUncertainDuplicate;
     const hasDistinctBranch =
       !hasPossibleDuplicate && topMatches.some((m) => m.classification === 'distinct_branch');
 
@@ -550,9 +543,9 @@ async function runVerificationAndPublishingGate(
     const nextVerificationStatus =
       authenticity.corroboratingSourceCount >= 2 ? 'source_corroborated' : 'unverified';
 
-    // Persist computed verification results onto discovered_businesses
+    // Re-check moderation at write time in case a reviewer acted during scoring.
     try {
-      await db
+      const saveDecision = db
         .prepare(
           `UPDATE discovered_businesses
            SET confidence_score = ?,
@@ -564,7 +557,13 @@ async function runVerificationAndPublishingGate(
                verified_at = CASE WHEN ? = 1 THEN ? ELSE verified_at END,
                verification_notes = ?,
                updated_at = ?
-           WHERE id = ?`,
+           WHERE id = ? AND review_status IN ('discovered', 'needs_review')
+             AND NOT EXISTS (
+               SELECT 1 FROM bot_review_queue q
+               WHERE q.discovered_business_id = discovered_businesses.id
+                 AND (q.review_status = 'in_review' OR q.admin_decision IS NOT NULL
+                   OR (q.review_status = 'pending' AND q.review_reason NOT IN ('first_publication','low_confidence')))
+             )`,
         )
         .bind(
           authenticity.confidenceScore,
@@ -578,10 +577,28 @@ async function runVerificationAndPublishingGate(
           verificationNotesPayload,
           retrievedAt,
           candidateId,
-        )
-        .run();
+        );
+      // A previously queued business can qualify after a later import.
+      // Complete its routine review in the same transaction as publication.
+      const saved = publishingDecision.allowAutoPublish
+        ? (await db.batch([
+            saveDecision,
+            db.prepare(
+              `UPDATE bot_review_queue
+               SET review_status = 'approved', admin_decision = 'approve_publish',
+                   decided_by = 'system:verification-engine', admin_note = ?,
+                   confidence_score = ?, decided_at = ?, updated_at = ?
+               WHERE discovered_business_id = ? AND review_status = 'pending'
+                 AND review_reason IN ('first_publication','low_confidence')
+                 AND EXISTS (SELECT 1 FROM discovered_businesses d WHERE d.id = bot_review_queue.discovered_business_id
+                   AND d.review_status = 'approved' AND d.lifecycle_status = 'published' AND d.verified_at = ?)`,
+            ).bind(publishingDecision.explanation, authenticity.confidenceScore, retrievedAt, retrievedAt, candidateId, retrievedAt),
+          ]))[0]
+        : await saveDecision.run();
+      if (!saved.meta.changes) return { queued: false, hasPossibleDuplicate, autoPublished: false };
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
+      return { queued: false, hasPossibleDuplicate: false, autoPublished: false };
     }
 
     // Auto-publish path (ONLY when explicitly enabled in bot settings AND all strict gates pass)

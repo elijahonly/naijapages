@@ -3,7 +3,7 @@
  * for the repaired & production-hardened NaijaPages Business Discovery, Verification,
  * Deduplication, Controlled Publishing, Monitoring, and Operational Recovery system.
  *
- * Strictly zero live external HTTP calls: uses Miniflare local D1 with migrations 0001..0008,
+ * Strictly zero live external HTTP calls: uses Miniflare local D1 with migrations 0001..0009,
  * deterministic in-memory fetch fixtures, and an in-memory Cloudflare Queue harness.
  */
 import test from 'node:test';
@@ -61,6 +61,7 @@ const MIGRATION_FILES = [
   'worker/migrations/0006_discovery_production_hardening.sql',
   'worker/migrations/0007_national_business_bots.sql',
   'worker/migrations/0008_discovery_read_budget.sql',
+  'worker/migrations/0009_auto_publish_confidence.sql',
 ];
 
 const MIGRATION_SQLS = MIGRATION_FILES.map((file) =>
@@ -75,9 +76,9 @@ const ADMIN_ACTOR = {
   emailVerified: true,
 };
 
-async function setupE2ED1(overrides: Partial<Bindings> = {}) {
+async function setupE2ED1(overrides: Partial<Bindings> = {}, migrations = MIGRATION_SQLS) {
   const proxy = await getPlatformProxy<Bindings>({ environment: 'development', persist: false });
-  for (const sqlText of MIGRATION_SQLS) {
+  for (const sqlText of migrations) {
     const statements = sqlText
       .split(';')
       .map((s) =>
@@ -696,7 +697,7 @@ test('Acceptance Test C: Admin approves candidate -> live in GET /api/v1/busines
 // ACCEPTANCE TEST D — AUTOMATIC PUBLICATION POLICY (OFF BY DEFAULT, SAFE WHEN ENABLED)
 // ============================================================================
 
-test('Acceptance Test D: Auto-publish is OFF by default; when explicitly enabled, only clean multi-source high-confidence records auto-publish while conflicts & single-source remain queued', async () => {
+test('Acceptance Test D: Auto-publish is OFF by default; the 85% two-source policy holds single-source candidates for review', async () => {
   const ctx = await setupE2ED1();
   const now = 1763630000000;
 
@@ -929,6 +930,9 @@ test('Acceptance Test D: Auto-publish is OFF by default; when explicitly enabled
     });
 
     assert.equal(autoPubSummary.autoPublishedCount, 1);
+    assert.equal(await ctx.env.DB.prepare(
+      "SELECT count(*) AS n FROM bot_review_queue WHERE discovered_business_id=? AND review_status='pending'",
+    ).bind(iupRow.id).first('n'), 0);
 
     const publishedIup = await getBusinessById(ctx.env.DB, iupRow.id);
     assert.ok(publishedIup, 'Auto-published multi-source business must appear in public directory');
@@ -1655,5 +1659,68 @@ test('Member matching shares directory reads per batch and preserves separate st
     assert.equal(overview.coverage.byState.find(s => s.state === 'Abia')?.memberListings, 1);
     assert.equal(overview.coverage.byState.find(s => s.state === 'Abia')?.discoveredCandidates, 3);
     assert.equal(overview.coverage.byCategory.find(c => c.category === 'Other')?.memberListings, 3);
+  } finally { await ctx.dispose(); }
+});
+
+test('D1 persists a 40% minimum and publishes qualifying single-source listings without verifying ownership', async () => {
+  const ctx = await setupE2ED1();
+  const { DB } = ctx.env;
+  const now = Date.UTC(2026, 11, 18);
+  try {
+    await ensureDefaultDiscoverySources(DB, now);
+    await DB.prepare("UPDATE discovery_sources SET permission_status='approved', enabled=1, reliability_score=0.60 WHERE id='openstreetmap_overpass'").run();
+    await updateDiscoveryBotSettings(DB, {
+      autoPublishEnabled: true, autoPublishMinConfidence: 0.4, autoPublishMinSources: 1,
+    }, ADMIN_ACTOR.email, now);
+    assert.equal((await getDiscoveryBotSettings(DB)).autoPublishMinConfidence, 0.40);
+    await assert.rejects(DB.prepare('UPDATE discovery_bot_settings SET auto_publish_min_confidence=0.399').run(), /CHECK/);
+    const page = await osmSourceAdapter.discover({ bbox: nationalGrid[0], state: 'Abia', maxResults: 2 }, ctx.env, {
+      now, skipCache: true, fetchImpl: async () => makeOverpassResponse([
+        { type: 'node', id: 11, lat: 5.53, lon: 7.48, tags: { name: 'Riverbend Stationery', shop: 'stationery' } },
+        { type: 'node', id: 12, lat: 5.54, lon: 7.48, tags: { name: 'Sunrise Tailoring', shop: 'tailor' } },
+      ]),
+    });
+    assert.equal(page.candidates.length, 2);
+    const ingest = (index: number) => ingestDiscoveredCandidates(DB, {
+      attribution: OSM_ATTRIBUTION, candidates: [page.candidates[index]], retrievedAt: now,
+    });
+    assert.equal((await ingest(0)).autoPublishedCount, 1);
+    const row = await DB.prepare("SELECT id,confidence_score FROM discovered_businesses WHERE source_record_id='node/11'")
+      .first<{ id: string; confidence_score: number }>();
+    assert.equal(row?.confidence_score, 0.4);
+    assert.equal((await getBusinessById(DB, row.id))?.isVerified, false);
+    assert.equal((await ingest(0)).autoPublishedCount, 0);
+    assert.equal(await DB.prepare('SELECT count(*) AS n FROM business_monitoring').first('n'), 1);
+    await DB.prepare("UPDATE discovery_sources SET reliability_score=0.596 WHERE id='openstreetmap_overpass'").run();
+    assert.equal((await ingest(1)).queuedForReviewCount, 1);
+    assert.equal(await DB.prepare("SELECT confidence_score FROM discovered_businesses WHERE review_status='needs_review'").first('confidence_score'), 0.399);
+    assert.equal(await DB.prepare("SELECT count(*) AS n FROM bot_review_queue WHERE review_status='pending'").first('n'), 1);
+
+    // An administrator's open investigation takes priority over an improved score.
+    await DB.prepare("UPDATE bot_review_queue SET review_status='in_review' WHERE review_status='pending'").run();
+    await DB.prepare("UPDATE discovery_sources SET reliability_score=0.80 WHERE id='openstreetmap_overpass'").run();
+    const improved = await ingestDiscoveredCandidates(DB, {
+      attribution: OSM_ATTRIBUTION, retrievedAt: now + 1000,
+      candidates: [{ ...page.candidates[1], description: 'New opening hours', website: 'https://example.ng/' }],
+    });
+    assert.equal(improved.updatedCount, 1);
+    assert.equal(improved.autoPublishedCount, 0);
+    assert.equal(await DB.prepare("SELECT review_status FROM discovered_businesses WHERE source_record_id='node/12'").first('review_status'), 'needs_review');
+  } finally { await ctx.dispose(); }
+});
+
+test('upgrading the confidence constraint preserves every existing bot control', async () => {
+  const ctx = await setupE2ED1({}, MIGRATION_SQLS.slice(0, 8));
+  const { DB } = ctx.env;
+  try {
+    const before = await updateDiscoveryBotSettings(DB, {
+      autoPublishMinConfidence: 0.72, autoPublishEnabled: true, autoPublishMinSources: 3,
+      aiExtractionEnabled: true, aiDailyBudgetCalls: 32, dailyMonitoringLimit: 53, discoveryPaused: true,
+    }, ADMIN_ACTOR.email, 1234567);
+    const statements = MIGRATION_SQLS[8].replace(/^--.*$/gm, '').split(';').map(s => s.trim()).filter(Boolean);
+    await DB.batch(statements.map(stmt => DB.prepare(stmt)));
+    assert.deepEqual(await getDiscoveryBotSettings(DB), before);
+    await updateDiscoveryBotSettings(DB, { autoPublishMinConfidence: 0.40 }, ADMIN_ACTOR.email, 1234568);
+    assert.equal((await getDiscoveryBotSettings(DB)).autoPublishMinConfidence, 0.4);
   } finally { await ctx.dispose(); }
 });

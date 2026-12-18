@@ -6,7 +6,7 @@
  * - Existence in an external source != Owner Verified.
  * - Never auto-awards an "Owner Verified" badge merely because the bot found a listing.
  * - Contradictory evidence reduces confidence and blocks automatic publication.
- * - Single-source or lower-confidence candidates stay in `pending_admin_review`.
+ * - The configured confidence and source minimums both apply to publication.
  */
 
 export type VerificationTier =
@@ -364,6 +364,6 @@ export function evaluatePublishingDecision(
     requiresHumanReview: true,
     reviewReason: 'first_publication',
     suggestedAction: 'approve_publish',
-    explanation: `Single-source or moderate confidence (${evalResult.confidenceScore}); queued for administrator review before publication.`,
+    explanation: `Publication requirements unmet (score ${evalResult.confidenceScore}, sources ${evalResult.corroboratingSourceCount}, location or contact ${candidateFields.hasLocationOrContact}).`,
   };
 }
