@@ -15,6 +15,7 @@ import worker from './index';
 import { advanceScan, nationalGrid, nigeriaStateAt, readNationalScan } from './services/discovery/nationalScan';
 import { STATE_CAPITALS } from '../../src/data/geo/capitals';
 import { geminiReviewAssist } from './services/discovery/gemini';
+import { decideIdentity, resolvePendingIdentities } from './services/discovery/identityResolution';
 import {
   acquireSourceRateLimitSlot,
   applyMonitoringSignalToD1,
@@ -1777,5 +1778,109 @@ test('upgrading the confidence constraint preserves every existing bot control',
     assert.deepEqual(await getDiscoveryBotSettings(DB), before);
     await updateDiscoveryBotSettings(DB, { autoPublishMinConfidence: 0.40 }, ADMIN_ACTOR.email, 1234568);
     assert.equal((await getDiscoveryBotSettings(DB)).autoPublishMinConfidence, 0.4);
+  } finally { await ctx.dispose(); }
+});
+
+test('identity resolution needs an outlet-level match and protects different services, units and contacts', () => {
+  const a = { name: 'Unity Market', category: 'Retail', state: 'Abia', lga: 'Umuahia North',
+    phone: '08038032145', address: '12 Market Rd', website: 'https://example.org',
+    latitude: 5.525, longitude: 7.45 };
+  assert.equal(decideIdentity(a, { ...a, address: '12 Market Road', phone: '+2348038032145' })?.action, 'merge_duplicate');
+  assert.equal(decideIdentity(a, { ...a, latitude: 5.59, address: '19 Central Avenue' })?.action, 'keep_separate_branch');
+  assert.equal(decideIdentity(a, { ...a, latitude: 5.59 }), null);
+  for (const change of [
+    { name: 'Unity Market Annex' }, { category: 'Restaurants' }, { address: '13 Market Road' },
+    { lga: 'Umuahia South' }, { phone: '08038032567' }, { website: 'https://different.example.org' },
+    { state: 'Enugu' }, { latitude: 5.526 }, { latitude: -60 }, { longitude: null }, { address: null },
+  ]) assert.equal(decideIdentity(a, { ...a, ...change }), null);
+  const sparse = { name: 'Unity Market', category: 'Retail', state: 'Abia', website: 'https://example.org' };
+  assert.equal(decideIdentity(sparse, sparse), null);
+  assert.equal(decideIdentity({ ...sparse, phone: a.phone }, { ...sparse, phone: a.phone }), null);
+  assert.equal(decideIdentity({ ...a, subcategory: 'amenity:bank' }, { ...a, subcategory: 'amenity:atm' }), null);
+});
+
+test('national scan merges one point and outline, publishes separate bank branches and preserves ambiguous matches', async () => {
+  const ctx = await setupE2ED1();
+  const { DB } = ctx.env;
+  const now = Date.UTC(2026, 11, 18, 18);
+  try {
+    await ensureDefaultDiscoverySources(DB, now);
+    await DB.prepare("UPDATE discovery_sources SET permission_status='approved',enabled=1 WHERE id='openstreetmap_overpass'").run();
+    await updateDiscoveryBotSettings(DB, { autoPublishEnabled: true, autoPublishMinConfidence: 0.4, autoPublishMinSources: 1 }, ADMIN_ACTOR.email, now);
+    const elements = [
+      { type: 'node', id: 1, lat: 5.525, lon: 7.45, tags: { name: 'River View Hospital', healthcare: 'hospital' } },
+      { type: 'node', id: 2, lat: 5.545, lon: 7.45, tags: { name: 'Garden Bank', amenity: 'bank' } },
+      { type: 'node', id: 3, lat: 5.5472, lon: 7.45, tags: { name: 'Garden Bank', amenity: 'bank' } },
+      { type: 'node', id: 4, lat: 5.565, lon: 7.45, tags: { name: 'Sky Garden', amenity: 'restaurant' } },
+      { type: 'node', id: 5, lat: 5.56503, lon: 7.45, tags: { name: 'Sky Garden', tourism: 'guest_house' } },
+      { type: 'way', id: 6, center: { lat: 5.52504, lon: 7.45 }, tags: { name: 'River View Hospital', healthcare: 'hospital' } },
+    ];
+    await handleDiscoveryScheduled({ cron: DISCOVERY_CRON, scheduledTime: now }, ctx.env);
+    const run = await handleDiscoveryQueueBatch(buildQueueBatch(ctx.sentMessages.splice(0)).batch, ctx.env, undefined,
+      { now: now + 100, fetchImpl: async () => makeOverpassResponse(elements), skipCache: true });
+    assert.equal(run.results[0].outcome, 'completed');
+    const rows = (await DB.prepare('SELECT id,source_record_id,review_status FROM discovered_businesses ORDER BY source_record_id')
+      .all<{id:string;source_record_id:string;review_status:string}>()).results;
+    assert.deepEqual(rows.map(r => r.review_status), ['approved','approved','approved','approved','needs_review','duplicate']);
+    assert.equal((await getBusinessById(DB, rows[5].id))?.id, rows[0].id);
+    assert.equal((await getBusinessById(DB, rows[2].id))?.id, rows[2].id);
+    assert.equal(await getBusinessById(DB, rows[4].id), null);
+    assert.equal(await DB.prepare("SELECT count(*) AS n FROM business_monitoring").first('n'), 4);
+    assert.ok(await DB.prepare("SELECT id FROM business_evidence WHERE discovered_business_id=?").bind(rows[5].id).first());
+    const decisions = (await DB.prepare(`SELECT admin_decision,review_status FROM bot_review_queue
+      WHERE decided_by='system:identity-resolution' ORDER BY admin_decision`).all()).results;
+    assert.deepEqual(decisions, [{admin_decision:'keep_separate_branch',review_status:'approved'},
+      {admin_decision:'merge_duplicate',review_status:'merged'}]);
+    assert.equal((await resolvePendingIdentities(DB, now + 200)).merged, 0);
+    assert.equal(await DB.prepare("SELECT count(*) AS n FROM business_change_history WHERE change_source='deduplication_engine'").first('n'), 2);
+    await DB.prepare("UPDATE discovered_businesses SET lifecycle_status='archived' WHERE id=?").bind(rows[0].id).run();
+    assert.equal(await getBusinessById(DB, rows[5].id), null);
+  } finally { await ctx.dispose(); }
+});
+
+test('duplicate arbitration skips manual reviews, paused publishing, revoked sources and competing targets', async () => {
+  const ctx = await setupE2ED1();
+  const { DB } = ctx.env;
+  const now = Date.UTC(2026, 11, 18, 19);
+  try {
+    await ensureDefaultDiscoverySources(DB, now);
+    await DB.prepare("UPDATE discovery_sources SET permission_status='approved',enabled=1 WHERE id='openstreetmap_overpass'").run();
+    await updateDiscoveryBotSettings(DB, { autoPublishEnabled: true, autoPublishMinConfidence: 0.4, autoPublishMinSources: 1 }, ADMIN_ACTOR.email, now);
+    const place = { lat: 5.525, lon: 7.45 };
+    const tags = { name: 'River View Hospital', healthcare: 'hospital' };
+    const page = await osmSourceAdapter.discover({ bbox: nationalGrid[0], state: 'Abia', maxResults: 3 }, ctx.env, {
+      now, skipCache:true, fetchImpl:async () => makeOverpassResponse([
+        { type:'node',id:1,...place,tags },
+        { type:'node',id:2,...place,tags:{ name:'Alpha Books',shop:'books' } },
+        { type:'way',id:3,center:place,tags },
+      ]),
+    });
+    await ingestDiscoveredCandidates(DB,{ attribution:OSM_ATTRIBUTION,candidates:page.candidates,retrievedAt:now });
+    const [initial,other,duplicate] = (await DB.prepare('SELECT id FROM discovered_businesses ORDER BY source_record_id').all<{id:string}>()).results;
+    const task = await DB.prepare("SELECT id FROM bot_review_queue WHERE discovered_business_id=?").bind(duplicate.id).first<{id:string}>();
+    assert.ok(task);
+    for (const [off,on] of [
+      ["UPDATE bot_review_queue SET review_status='in_review'", "UPDATE bot_review_queue SET review_status='pending'"],
+      ["UPDATE discovery_bot_settings SET discovery_paused=1", "UPDATE discovery_bot_settings SET discovery_paused=0"],
+      ["UPDATE discovery_bot_settings SET auto_publish_enabled=0", "UPDATE discovery_bot_settings SET auto_publish_enabled=1"],
+      ["UPDATE discovery_sources SET enabled=0", "UPDATE discovery_sources SET enabled=1 WHERE id='openstreetmap_overpass'"],
+      ["UPDATE discovery_bot_settings SET auto_publish_min_confidence=0.9", "UPDATE discovery_bot_settings SET auto_publish_min_confidence=0.4"],
+    ]) {
+      await DB.prepare(off).run();
+      assert.equal((await resolvePendingIdentities(DB,now+5)).checked,0);
+      await DB.prepare(on).run();
+    }
+    await assert.rejects(decideAdminReviewQueueItem(DB,ADMIN_ACTOR,task.id,{
+      action:'edit_candidate', edits:{website:'invalid url'},
+    }), /valid http/);
+    assert.equal(await DB.prepare('SELECT review_status FROM bot_review_queue WHERE id=?').bind(task.id).first('review_status'),'pending');
+    await DB.prepare(`INSERT INTO business_identity_links (id,canonical_group_id,discovered_business_id,
+      matched_discovered_business_id,decision,created_at,updated_at) VALUES ('extra','other',?,?,'possible_duplicate',0,0)`)
+      .bind(duplicate.id,other.id).run();
+    assert.equal((await resolvePendingIdentities(DB,now+10)).checked,0);
+    await assert.rejects(decideAdminReviewQueueItem(DB,ADMIN_ACTOR,task.id,{action:'merge_duplicate'}), /Select one/);
+    await decideAdminReviewQueueItem(DB,ADMIN_ACTOR,task.id,{action:'merge_duplicate',targetId:initial.id});
+    assert.equal(await DB.prepare("SELECT resolution_status FROM business_identity_links WHERE id='extra'").first('resolution_status'),'open');
+    assert.equal((await getBusinessById(DB,duplicate.id))?.id,initial.id);
   } finally { await ctx.dispose(); }
 });

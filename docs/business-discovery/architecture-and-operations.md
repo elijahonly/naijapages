@@ -144,6 +144,16 @@ All secrets (e.g., `BETTER_AUTH_SECRET`, optional provider keys) are configured 
 
 ---
 
+### Resolving pending matches
+
+After each live national scan, the bot checks up to 50 pending duplicate cases. An admin can also run **Resolve clear matches** in the Review Queue. Both paths respect the same source, confidence, publishing and pause controls. A high confidence score alone cannot establish that two records represent the same outlet.
+
+- A case needs one eligible published match, the same full name and business type, and no active review or conflicting evidence.
+- Separate locations over 350 m apart, different states without comparable coordinates, or two matching OpenStreetMap bank or shop points at least 200 m apart can qualify as separate branches. A shared address with conflicting coordinates needs review. Approved branches have their own listing and monitoring schedule.
+- A merge requires a matching numbered address with pins within 20 m, or the same address, phone and locality if coordinates are missing. Other evidence can qualify when the same phone, locality and address information accompany pins within 10 m, or a matching OpenStreetMap point and facility outline have a specific matching type, at least three name words and centres within 12 m. Different unit numbers, contacts, services or localities block the merge.
+- Merges preserve both original records and their evidence. The duplicate ID resolves to the single surviving public listing. Ownership and verified badges stay with the original listing. The review task and change history record the decision and target.
+- Ambiguous cases stay pending. To merge manually, inspect the listed matches and choose **Merge into this listing** on exactly one published target.
+
 ## 6. Continuous Monitoring & Anti-False-Closure Policy
 
 1. **First unreachable check**: Transitions to `watch`, keeps the business **published**, and schedules a recheck in 3 days.
@@ -158,7 +168,7 @@ All secrets (e.g., `BETTER_AUTH_SECRET`, optional provider keys) are configured 
 All endpoints under `/api/v1/admin/discovery/*` require an authenticated Cloudflare D1 `admin` session (`requireAdmin` middleware) and record every decision in both `audit_log` and `business_change_history`.
 
 - **Overview & Coverage**: Monitor total authentic listings, 37-state coverage gaps, and least-covered categories.
-- **Review Queue**: Inspect evidence links, confidence scores, and duplicate comparisons; edit fields inline; Approve & Publish, Keep Separate Branch, Merge Duplicate, Reject, Request Verification, Confirm Relocation, Confirm Closure, or Restore Archived.
+- **Review Queue**: Inspect evidence links, confidence scores, and duplicate comparisons; edit fields inline; Approve & Publish, Keep Separate Branch, Merge into this listing, Reject, Request Verification, Confirm Relocation, Confirm Closure, or Restore Archived.
 - **Sources & Jobs**: Approve/enable/disable sources, reset tripped circuit breakers (auto-trips after 3 consecutive failures for 30 minutes), enqueue bounded manual discovery jobs, and retry failed jobs.
 - **Monitoring & History**: Review health anomalies, archive confirmed closures, restore archived listings, and audit the immutable change history.
 - **Bot Controls**: Toggle Global Pause, Discovery Pause, Monitoring Pause, daily job limits, confidence thresholds, and optional AI budget caps.

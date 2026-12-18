@@ -682,6 +682,9 @@ export interface DiscoveryReviewQueueRow {
   duplicateCandidates: Array<{
     candidateId?: string;
     targetName?: string;
+    distanceMeters?: number | null;
+    reason?: string;
+    published?: boolean;
     score?: number;
     classification?: string;
     reasons?: string[];
@@ -770,6 +773,14 @@ export const fetchDiscoveryReviewQueue = async (
     )
   ).items;
 
+export const resolveDiscoveryMatches = async () => {
+  const result = await apiFetch<{ checked: number; merged: number; branches: number }>(
+    '/api/v1/admin/discovery/review-queue/resolve-matches', { method: 'POST', body: {} },
+  );
+  notifyAll();
+  return result;
+};
+
 export const decideDiscoveryReviewItem = async (
   reviewId: string,
   payload: {
@@ -784,6 +795,7 @@ export const decideDiscoveryReviewItem = async (
       | 'confirm_relocation'
       | 'confirm_closure'
       | 'restore_archived';
+    targetId?: string;
     note?: string;
     edits?: Record<string, string>;
   },

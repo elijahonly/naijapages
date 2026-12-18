@@ -57,6 +57,8 @@ import {
   updateAdminDiscoverySource,
   type AdminReviewAction,
 } from '../services/discovery';
+import { resolvePendingIdentities } from '../services/discovery/identityResolution';
+import { parseDiscoveryConfig } from '../services/discovery/config';
 import type { AppEnv } from '../types';
 
 export const adminRoutes = new Hono<AppEnv>();
@@ -506,6 +508,19 @@ adminRoutes.get('/discovery/review-queue', async (c) => {
   }
 });
 
+adminRoutes.post('/discovery/review-queue/resolve-matches', async (c) => {
+  try {
+    const config = parseDiscoveryConfig(c.env);
+    const settings = await getDiscoveryBotSettings(c.env.DB);
+    if (!config.enabled || config.dryRun || settings.globalPaused || settings.discoveryPaused || !settings.autoPublishEnabled) {
+      return c.json({ ok: false, error: { code: 'PAUSED', message: 'Live discovery and automatic publishing must be enabled.' } }, 409);
+    }
+    return jsonOk(c, await resolvePendingIdentities(c.env.DB));
+  } catch (err) {
+    return handleRouteError(c, err);
+  }
+});
+
 const ALLOWED_REVIEW_ACTIONS = new Set<AdminReviewAction>([
   'approve_publish',
   'reject',
@@ -535,6 +550,7 @@ adminRoutes.post('/discovery/review-queue/:id/decision', async (c) => {
         : undefined;
     const res = await decideAdminReviewQueueItem(c.env.DB, c.get('authUser')!, c.req.param('id'), {
       action: rawAction,
+      targetId: typeof body.targetId === 'string' ? body.targetId : undefined,
       note: typeof body.note === 'string' ? body.note : undefined,
       edits,
     });
