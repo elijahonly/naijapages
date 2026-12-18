@@ -25,6 +25,10 @@ import { ensureDefaultDiscoverySources, getDiscoverySourceAdapter } from './sour
 export const DISCOVERY_CRON = '0 * * * *';
 export const MONITORING_CRON = '5,15,25,35,45,55 * * * *';
 
+// One national page runs in a single queue invocation, including duplicate
+// checks, evidence, publication and monitoring. Allow smaller operator limits.
+const NATIONAL_PAGE_LIMIT = 50;
+
 export interface SchedulerRunSummary {
   executed: boolean;
   reason:
@@ -284,9 +288,8 @@ export async function handleDiscoveryScheduled(
           const hour = Math.floor(now / 3_600_000);
           if (position.pending || (position.lastRun !== null && position.lastRun >= hour * 3_600_000)) continue;
           if (!adapter) throw new Error('Missing Overpass connector.');
-          // Bound per-candidate D1 work within a single queue invocation.
           const query = adapter.validateQuery({
-            country: 'Nigeria', bbox: position.bbox, maxResults: Math.min(25, botSettings.maxBatchSize),
+            country: 'Nigeria', bbox: position.bbox, maxResults: Math.min(NATIONAL_PAGE_LIMIT, botSettings.maxBatchSize),
           });
           const { job, created } = await createDiscoveryJob(env.DB, {
             sourceId: source.id,

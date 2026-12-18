@@ -1656,7 +1656,10 @@ export default function DiscoveryIntelligence() {
                 />
               </Field>
 
-              <Field label="Max Batch Size per Job (1–500)">
+              <Field
+                label="Max Batch Size per Job (1–500)"
+                hint="Hourly national scans check up to 50 map results per run. A smaller setting lowers that limit. Only eligible businesses are published."
+              >
                 <input
                   type="number"
                   min={1}

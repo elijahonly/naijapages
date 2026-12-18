@@ -38,9 +38,11 @@ Only short excerpts of public site text around possible closure or relocation no
 
 | Task | Production schedule | Progress |
 |---|---|---|
-| National discovery | Every hour on the hour | One bounded page of up to 25 raw map features, subject to smaller admin limits |
+| National discovery | Every hour on the hour | One page of up to 50 raw map features, subject to smaller admin limits |
 | Existing listings | Every ten minutes starting at five past each hour | Up to five due checks per tick with individual next-check dates |
 | Verified catalogue import | Daily at 02:00 WAT | Existing seed history |
+
+In **Bot Controls**, **Max Batch Size per Job** can lower the national limit. A value above 50 still requests 50 features. Both live and fallback pages use this limit. A short page, invalid records, repeat imports and businesses held for review can all lower the published count.
 
 The first national pass prioritises capital areas across all 36 states and the FCT. It continues over a 393-area grid of half-degree boxes intersecting the state extents. Each named feature is screened against the bundled Natural Earth boundaries using its own point or centre. Small island gaps and borders are approximate. The bot does not assign an entire tile to one LGA. Unmapped businesses and entries without supported tags or a name can be missed. A complete pass starts again to pick up changes.
 

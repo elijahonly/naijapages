@@ -141,7 +141,7 @@ Therefore:
 
 ## 9. Shared Overpass capacity
 
-The scheduled job requests one page of at most 25 features per hour under the [VK Maps Overpass usage policy](https://wiki.openstreetmap.org/wiki/Overpass_API#Instances_with_global_data_coverage). Each query allows 64 MiB of server working memory. The Worker still limits each download to 5 MiB by default. Shared service availability can vary. Check the provider's policy before changing endpoints and use dedicated capacity for bulk imports.
+The scheduled job requests one page of at most 50 features per hour under the [VK Maps Overpass usage policy](https://wiki.openstreetmap.org/wiki/Overpass_API#Instances_with_global_data_coverage). Each query allows 64 MiB of server working memory. The Worker still limits each download to 5 MiB by default. Shared service availability can vary. Check the provider's policy before changing endpoints and use dedicated capacity for bulk imports.
 
 **Migration path for nationwide Nigerian coverage:**
 1. **Regional OSM extracts (Recommended first step at scale):** Download periodic Nigeria `.osm.pbf` extracts from Geofabrik (`https://download.geofabrik.de/africa/nigeria.html`) and process them offline/in batch pipelines into staged discovery imports with zero Overpass query load.
