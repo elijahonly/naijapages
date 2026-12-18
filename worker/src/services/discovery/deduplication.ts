@@ -311,6 +311,15 @@ export function evaluateBusinessMatch(
     (distanceMeters !== null && distanceMeters > 350) ||
     (distinctAddresses && (distanceMeters === null || distanceMeters > 150));
 
+  // A shared address with inconsistent pins, or conflicting administrative
+  // boundaries at one pin, may be a geocoding error. Do not publish as a branch.
+  if ((exactNameMatch || nameSimilarity >= 0.85 || cacMatches) &&
+      ((addrSim === 1 && clearlyDifferentLocation) ||
+       (distanceMeters !== null && distanceMeters <= 150 && (differentState || differentLga)))) {
+    return { existingId: existing.id, decision: 'possible_duplicate', score: 0.6,
+      distanceMeters, nameSimilarity, matchedSignals, conflicts,
+      reason: 'Location evidence conflicts. Confirm the outlet before publishing.' };
+  }
   if ((exactNameMatch || nameSimilarity >= 0.8 || domainMatches || cacMatches) && clearlyDifferentLocation) {
     return {
       existingId: existing.id,

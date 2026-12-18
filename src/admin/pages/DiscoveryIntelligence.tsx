@@ -21,6 +21,7 @@ import { friendlyError } from '../../lib/errors';
 import {
   actOnMonitoringRecord,
   decideDiscoveryReviewItem,
+  resolveDiscoveryMatches,
   DiscoveryBotSettingsRow,
   DiscoveryChangeHistoryRow,
   DiscoveryJobRow,
@@ -224,6 +225,19 @@ export default function DiscoveryIntelligence() {
     history.reload();
   };
 
+  const resolveMatches = async () => {
+    setBusyId('resolve-matches');
+    try {
+      const result = await resolveDiscoveryMatches();
+      toast.success(`Checked ${result.checked} matches. Published ${result.branches} branches and merged ${result.merged} duplicates.`);
+      reloadAll();
+    } catch (err) {
+      toast.error(friendlyError(err, 'Could not check pending matches.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleReviewDecision = async (
     item: DiscoveryReviewQueueRow,
     action:
@@ -237,6 +251,7 @@ export default function DiscoveryIntelligence() {
       | 'confirm_relocation'
       | 'confirm_closure'
       | 'restore_archived',
+    target?: DiscoveryReviewQueueRow['duplicateCandidates'][number],
   ) => {
     let note: string | undefined;
     if (action === 'reject' || action === 'confirm_closure' || action === 'merge_duplicate') {
@@ -250,7 +265,9 @@ export default function DiscoveryIntelligence() {
         message:
           action === 'confirm_closure'
             ? `Archive "${item.candidate?.name ?? item.id}" from public search? Historical evidence and audit trails are preserved and can be restored anytime.`
-            : `Record your decision for "${item.candidate?.name ?? item.id}".`,
+            : action === 'merge_duplicate'
+              ? `Keep "${target?.targetName}" (${target?.candidateId}) and merge "${item.candidate?.name}" into it? Both source records will be retained.`
+              : `Record your decision for "${item.candidate?.name ?? item.id}".`,
         confirmLabel:
           action === 'confirm_closure'
             ? 'Archive listing'
@@ -272,6 +289,7 @@ export default function DiscoveryIntelligence() {
     try {
       await decideDiscoveryReviewItem(item.id, {
         action,
+        targetId: target?.candidateId,
         note,
         edits: editingReviewId === item.id ? editDraft : undefined,
       });
@@ -754,6 +772,20 @@ export default function DiscoveryIntelligence() {
             </span>
           </div>
 
+          {reviewStatusFilter === 'pending' && (
+            <Card className="p-4 flex flex-wrap gap-3 items-center justify-between">
+              <div className="flex-1 min-w-[180px] space-y-1">
+                <h3 className="font-bold text-sm">Branch and duplicate checks</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  After each national scan, the bot publishes eligible branches separately and merges clear duplicates into one live listing. Uncertain matches stay here for review.
+                </p>
+              </div>
+              <Btn icon={<GitBranch size={14} />} onClick={resolveMatches} loading={busyId === 'resolve-matches'}
+                disabled={!!busyId || !activeSettings.autoPublishEnabled || activeSettings.globalPaused || activeSettings.discoveryPaused}>
+                Resolve clear matches
+              </Btn>
+            </Card>
+          )}
           {reviewQueue.error && <ErrorNote>{reviewQueue.error}</ErrorNote>}
 
           {reviewQueue.loading ? (
@@ -938,6 +970,7 @@ export default function DiscoveryIntelligence() {
                       </div>
                     )}
 
+                    {item.adminNote && <p className="text-xs break-words">{item.adminNote}</p>}
                     {/* Duplicate Comparison */}
                     {item.duplicateCandidates.length > 0 && (
                       <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs space-y-1.5">
@@ -954,8 +987,20 @@ export default function DiscoveryIntelligence() {
                               {formatStatusLabel(dup.classification || 'possible_duplicate')})
                             </span>
                             <span className="tabular-nums font-semibold">
-                              Match score: {Math.round((dup.score ?? 0) * 100)}%
+                              {dup.distanceMeters != null && `${dup.distanceMeters} m apart · `}
+                              Match score {Math.round((dup.score ?? 0) * 100)}%
                             </span>
+                            {dup.candidateId && dup.classification !== 'distinct_branch' &&
+                              item.reviewReason === 'possible_duplicate' && ['pending', 'in_review'].includes(item.reviewStatus) &&
+                              dup.published !== false && (
+                              <div className="flex flex-wrap gap-2 items-center">
+                                <a className="underline" href={`/business/${encodeURIComponent(dup.candidateId)}`}
+                                  target="_blank" rel="noopener noreferrer">View match</a>
+                                <Btn size="xs" disabled={!!busyId || isEditing}
+                                  onClick={() => handleReviewDecision(item, 'merge_duplicate', dup)}>Merge into this listing</Btn>
+                              </div>
+                            )}
+                            {dup.reason && <p className="w-full text-slate-500">{dup.reason}</p>}
                           </div>
                         ))}
                       </div>
@@ -1009,7 +1054,7 @@ export default function DiscoveryIntelligence() {
                     )}
 
                     {/* Action buttons */}
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    {(['pending', 'in_review'].includes(item.reviewStatus) || cand?.lifecycleStatus === 'archived') && <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                       {item.businessId || item.reviewReason === 'manual_escalation' ? (
                         <>
                           <Btn size="xs" variant="outline" loading={busyId === item.id}
@@ -1040,14 +1085,6 @@ export default function DiscoveryIntelligence() {
                         onClick={() => handleReviewDecision(item, 'keep_separate_branch')}
                       >
                         Keep Separate Branch
-                      </Btn>
-                      <Btn
-                        size="xs"
-                        variant="outline"
-                        loading={busyId === item.id}
-                        onClick={() => handleReviewDecision(item, 'merge_duplicate')}
-                      >
-                        Merge Duplicate
                       </Btn>
                       {cand && !isEditing && (
                         <Btn size="xs" variant="outline" onClick={() => startEditCandidate(item)}>
@@ -1101,7 +1138,7 @@ export default function DiscoveryIntelligence() {
                       )}
                         </>
                       )}
-                    </div>
+                    </div>}
                   </Card>
                 );
               })}

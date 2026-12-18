@@ -426,6 +426,7 @@ export async function decideAdminReviewQueueItem(
   reviewId: string,
   payload: {
     action: AdminReviewAction;
+    targetId?: string;
     note?: string;
     edits?: {
       name?: string;
@@ -458,7 +459,7 @@ export async function decideAdminReviewQueueItem(
   // Concurrency guard: prevent two administrators from applying conflicting terminal decisions
   // on the same review task (allow explicit restore_archived on already-approved/closed items).
   const isTerminalOpenCheck =
-    payload.action !== 'edit_candidate' && payload.action !== 'restore_archived';
+    payload.action !== 'restore_archived' && (payload.action !== 'edit_candidate' || item.review_reason === 'possible_duplicate');
   if (
     isTerminalOpenCheck &&
     item.review_status !== 'pending' &&
@@ -479,6 +480,56 @@ export async function decideAdminReviewQueueItem(
   }
   if (payload.action === 'dismiss_alert' && !item.business_id && item.review_reason !== 'manual_escalation') {
     throw new ValidationError('Only verification alerts can be dismissed.', 400, 'INVALID_ACTION');
+  }
+  if (payload.action === 'merge_duplicate') {
+    const target = payload.targetId?.trim();
+    if (!discId || !target || target === discId || item.review_reason !== 'possible_duplicate') {
+      throw new ValidationError('Select one matching published listing.', 400, 'INVALID_TARGET');
+    }
+    const historyId = 'bch_' + crypto.randomUUID();
+    const reason = `Merged into ${target}. ${note ?? ''}`.trim();
+    const claimed = 'EXISTS (SELECT 1 FROM business_change_history WHERE id=?)';
+    // The selected match must still be public and eligible. Never confirm all
+    // links on a candidate as the same entity, especially other branches.
+    const [claim] = await db.batch([
+      db.prepare(`INSERT INTO business_change_history
+        (id, discovered_business_id, field_changed, old_value, new_value, change_source,
+         actor_id, actor_email, reason, applied_mode, created_at)
+        SELECT ?,d.id,'lifecycle_status',d.lifecycle_status,'duplicate','admin_review',?,?,?,'admin_approved',?
+        FROM discovered_businesses d JOIN bot_review_queue q ON q.discovered_business_id=d.id
+        JOIN business_identity_links l ON l.discovered_business_id=d.id
+        LEFT JOIN discovered_businesses t ON t.id=l.matched_discovered_business_id
+        LEFT JOIN businesses b ON b.id=l.matched_business_id
+        WHERE q.id=? AND q.review_status IN ('pending','in_review') AND d.id=? AND d.review_status='needs_review'
+        AND d.published_business_id IS NULL AND l.decision!='distinct_branch' AND l.resolution_status='open'
+        AND ((t.id=? AND t.review_status='approved' AND t.lifecycle_status='published' AND t.published_business_id IS NULL)
+          OR (b.id=? AND b.status='approved')) LIMIT 1`)
+        .bind(historyId,admin.id,admin.email,reason,now,reviewId,discId,target,target),
+      db.prepare(`UPDATE discovered_businesses SET review_status='duplicate',lifecycle_status='duplicate',
+        updated_at=? WHERE id=? AND ${claimed}`).bind(now,discId,historyId),
+      db.prepare(`UPDATE business_identity_links SET resolution_status='confirmed_same_entity',
+        decision='exact_duplicate',canonical_group_id=?,resolved_by=?,resolved_at=?,updated_at=?
+        WHERE discovered_business_id=? AND (matched_discovered_business_id=? OR matched_business_id=?)
+        AND resolution_status='open' AND decision!='distinct_branch' AND ${claimed}`)
+        .bind('grp_'+target,admin.email,now,now,discId,target,target,historyId),
+      db.prepare(`UPDATE bot_review_queue SET review_status='merged',admin_decision='merge_duplicate',
+        admin_note=?,decided_by=?,decided_at=?,updated_at=? WHERE id=? AND ${claimed}`)
+        .bind(reason,admin.email,now,now,reviewId,historyId),
+      db.prepare(`INSERT INTO audit_log (id,admin_id,admin_email,action,target_type,target_id,summary,created_at)
+        SELECT ?,?,?,'discovery.review.merge_duplicate','bot_review_queue',?,?,? WHERE ${claimed}`)
+        .bind(crypto.randomUUID(),admin.id,admin.email,reviewId,reason.slice(0,500),now,historyId),
+    ]);
+    if (!claim.meta.changes) throw new ValidationError('This match is no longer available. Refresh the queue.',409,'REVIEW_CONFLICT');
+    return { updated: true, reviewStatus: 'merged' };
+  }
+  // Only take ownership after validating edits. A failed form submission
+  // must not prevent the scheduled review from processing an untouched task.
+  async function reserveManualReview() {
+    if (!discId || !item || item.review_reason !== 'possible_duplicate' || item.review_status !== 'pending') return;
+    const reserved = await db.prepare(`UPDATE bot_review_queue SET review_status='in_review',updated_at=?
+      WHERE id=? AND review_status='pending'`).bind(now,reviewId).run();
+    if (!reserved.meta.changes) throw new ValidationError('Refresh the review queue.',409,'REVIEW_CONFLICT');
+    item.review_status = 'in_review';
   }
   if (discId && payload.edits && payload.action !== 'dismiss_alert') {
     const e = payload.edits;
@@ -514,6 +565,7 @@ export async function decideAdminReviewQueueItem(
       }
       const nextDomain = nextWebsite ? extractCanonicalDomain(nextWebsite) : null;
       const nextEmail = e.email !== undefined ? (cleanEmail(e.email) || null) : existing.email;
+      await reserveManualReview();
 
       await db
         .prepare(
@@ -562,6 +614,7 @@ export async function decideAdminReviewQueueItem(
     }
   }
 
+  await reserveManualReview();
   let nextQueueStatus = 'approved';
   let summary = `Admin ${payload.action} on review item ${reviewId}`;
 
@@ -591,11 +644,12 @@ export async function decideAdminReviewQueueItem(
           await db
             .prepare(
               `UPDATE business_identity_links
-               SET resolution_status = 'confirmed_distinct_branch',
+               SET resolution_status = 'confirmed_distinct_branch', decision = 'distinct_branch',
+                   canonical_group_id = 'grp_' || discovered_business_id,
                    resolved_by = ?,
                    resolved_at = ?,
                    updated_at = ?
-               WHERE discovered_business_id = ?`,
+               WHERE discovered_business_id = ? AND resolution_status = 'open'`,
             )
             .bind(admin.email, now, now, discId)
             .run()
@@ -616,49 +670,6 @@ export async function decideAdminReviewQueueItem(
       }
       nextQueueStatus = 'approved';
       summary = `Published discovered candidate ${discId ?? reviewId}`;
-      break;
-    }
-
-    case 'merge_duplicate': {
-      if (discId) {
-        await db
-          .prepare(
-            `UPDATE discovered_businesses
-             SET review_status = 'duplicate',
-                 lifecycle_status = 'duplicate',
-                 verification_notes = ?,
-                 updated_at = ?
-             WHERE id = ?`,
-          )
-          .bind(note ?? 'Marked duplicate by administrator.', now, discId)
-          .run();
-        await db
-          .prepare(
-            `UPDATE business_identity_links
-             SET resolution_status = 'confirmed_same_entity',
-                 resolved_by = ?,
-                 resolved_at = ?,
-                 updated_at = ?
-             WHERE discovered_business_id = ?`,
-          )
-          .bind(admin.email, now, now, discId)
-          .run()
-          .catch(() => {});
-        await recordBusinessChangeHistory(db, {
-          discoveredBusinessId: discId,
-          fieldChanged: 'lifecycle_status',
-          oldValue: 'pending_admin_review',
-          newValue: 'duplicate',
-          changeSource: 'admin_review',
-          actorId: admin.id,
-          actorEmail: admin.email,
-          reason: note ?? 'Merged duplicate candidate.',
-          appliedMode: 'admin_approved',
-          now,
-        });
-      }
-      nextQueueStatus = 'merged';
-      summary = `Merged duplicate candidate ${discId ?? reviewId}`;
       break;
     }
 

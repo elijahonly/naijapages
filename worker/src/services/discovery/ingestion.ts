@@ -76,6 +76,7 @@ interface ExistingCandidateRow {
 }
 
 interface MatchComparisonRow {
+  lifecycle_status?: string | null;
   id: string;
   name: string;
   category: string | null;
@@ -93,6 +94,9 @@ interface MatchComparisonRow {
 }
 
 interface QueuedDuplicateCandidate {
+  published?: boolean;
+  independentSource?: boolean;
+  distanceMeters?: number | null;
   candidateId: string;
   targetName: string;
   targetKind: 'business' | 'discovered_business';
@@ -260,7 +264,7 @@ async function persistIdentityLinks(
     const inserts = matches.map((match) => {
       const peerId = match.targetKind === 'discovered_business' ? match.candidateId : null;
       const linkDecision =
-        match.classification === 'likely_duplicate' &&
+        match.classification === 'likely_duplicate' && match.independentSource && !match.published &&
         match.conflicts.length === 0 &&
         match.targetKind === 'discovered_business'
           ? 'corroborating_source'
@@ -268,14 +272,13 @@ async function persistIdentityLinks(
 
       if (
         match.targetKind === 'discovered_business' &&
-        (linkDecision === 'corroborating_source' ||
-          linkDecision === 'likely_duplicate' ||
-          linkDecision === 'exact_duplicate') &&
+        linkDecision === 'corroborating_source' &&
         match.conflicts.length === 0
       ) {
         corroboratingPeerIds.push(match.candidateId);
       }
 
+      const groupPeer = linkDecision === 'corroborating_source' ? peerId : null;
       const resolutionStatus =
         linkDecision === 'distinct_branch'
           ? 'confirmed_distinct_branch'
@@ -292,13 +295,14 @@ async function persistIdentityLinks(
             reason, resolution_status, created_at, updated_at
           ) VALUES (?, COALESCE((
             SELECT canonical_group_id FROM business_identity_links
-            WHERE discovered_business_id = ? OR matched_discovered_business_id = ?
+            WHERE (discovered_business_id = ? OR matched_discovered_business_id = ?)
+              AND resolution_status = 'confirmed_same_entity'
             ORDER BY created_at ASC LIMIT 1
           ), ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           `idl_${crypto.randomUUID()}`,
-          peerId, peerId, `grp_${match.candidateId}`,
+          groupPeer, groupPeer, `grp_${groupPeer ?? candidateId}`,
           candidateId,
           peerId,
           match.targetKind === 'business' ? match.candidateId : null,
@@ -375,8 +379,7 @@ async function runVerificationAndPublishingGate(
           `SELECT discovered_business_id, matched_discovered_business_id
            FROM business_identity_links
            WHERE (discovered_business_id = ? OR matched_discovered_business_id = ?)
-             AND (decision IN ('corroborating_source', 'likely_duplicate', 'exact_duplicate')
-                  OR resolution_status = 'confirmed_same_entity')`,
+             AND resolution_status = 'confirmed_same_entity'`,
         )
         .bind(candidateId, candidateId)
         .all<{
@@ -489,7 +492,7 @@ async function runVerificationAndPublishingGate(
     const hasPossibleDuplicate = topMatches.some((m) =>
       m.classification === 'possible_duplicate' ||
       ((m.classification === 'exact_duplicate' || m.classification === 'likely_duplicate') &&
-        (m.targetKind === 'business' || m.conflicts.length > 0 || authenticity.corroboratingSourceCount < 2)),
+        (m.targetKind === 'business' || m.published || !m.independentSource || m.conflicts.length > 0 || authenticity.corroboratingSourceCount < 2)),
     );
     const hasDistinctBranch =
       !hasPossibleDuplicate && topMatches.some((m) => m.classification === 'distinct_branch');
@@ -837,7 +840,7 @@ async function findCrossSourceMatches(
     if (shortlists.length > 0) {
       const discRes = await db
         .prepare(
-          `SELECT id, source_id, source_record_id, name, category, state, lga, address,
+          `SELECT id, source_id, source_record_id, lifecycle_status, name, category, state, lga, address,
                   phone, secondary_phone, website, latitude, longitude
            FROM discovered_businesses
            WHERE rowid IN (${shortlists.join(' UNION ALL ')})`,
@@ -866,6 +869,9 @@ async function findCrossSourceMatches(
             candidateId: row.id,
             targetName: row.name,
             targetKind: 'discovered_business',
+            published: row.lifecycle_status === 'published',
+            independentSource: row.source_id !== sourceId,
+            distanceMeters: match.distanceMeters,
             classification: match.decision,
             score: match.score,
             matchedSignals: match.matchedSignals,
@@ -879,7 +885,9 @@ async function findCrossSourceMatches(
     if (!isMissingSchemaError(err)) throw err;
   }
 
-  duplicateCandidates.sort((a, b) => b.score - a.score);
+  // A high-scoring branch must not crowd an unresolved identity out of the shortlist.
+  duplicateCandidates.sort((a, b) =>
+    Number(a.classification === 'distinct_branch') - Number(b.classification === 'distinct_branch') || b.score - a.score);
   return duplicateCandidates.slice(0, 5);
 }
 

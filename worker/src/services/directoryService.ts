@@ -398,7 +398,25 @@ export async function listBusinesses(
   };
 }
 
-export async function getBusinessById(
+export async function getBusinessById(db: D1Database, id: string, viewer?: AuthSessionUser | null) {
+  const current = await lookupBusiness(db, id, viewer);
+  if (current || !id.startsWith('dbiz_')) return current;
+
+  // A confirmed merge is a one-hop alias. Only expose the surviving listing
+  // if it is still public, without copying ownership or following chains.
+  try {
+    const matches = await db.prepare(`SELECT coalesce(l.matched_business_id,l.matched_discovered_business_id) AS target
+      FROM discovered_businesses d JOIN business_identity_links l ON l.discovered_business_id=d.id
+      WHERE d.id=? AND d.review_status='duplicate' AND d.lifecycle_status='duplicate'
+        AND l.resolution_status='confirmed_same_entity' AND l.decision='exact_duplicate'
+        AND l.resolved_at IS NOT NULL LIMIT 2`).bind(id).all<{target:string}>();
+    return matches.results.length === 1 ? lookupBusiness(db, matches.results[0].target) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function lookupBusiness(
   db: D1Database,
   id: string,
   viewer?: AuthSessionUser | null,

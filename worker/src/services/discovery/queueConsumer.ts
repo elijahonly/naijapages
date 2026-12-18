@@ -17,6 +17,7 @@ import {
   computeRetryDelaySeconds,
   DiscoveryJobError,
 } from './errors';
+import { resolvePendingIdentities } from './identityResolution';
 import { ingestDiscoveredCandidates } from './ingestion';
 import {
   claimDiscoveryJob,
@@ -337,6 +338,15 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
       insertOnly: Boolean(batchResult.snapshot),
     });
 
+    // Identity review is recoverable separately. A review failure must not
+    // trip the map source's circuit breaker or replay a successful page.
+    const identities = job.idempotencyKey?.startsWith(SCAN_PREFIX) && !dryRun
+      ? await resolvePendingIdentities(ctx.env.DB, ctx.now).catch(err => {
+          logStructured('identity.review_failed', { jobId: job.id, error: classifyDiscoveryError(err).safeMessage });
+          return null;
+        })
+      : null;
+
     await recordSourceCircuitSuccess(ctx.env.DB, job.sourceId, batchResult.retrievedAt);
 
     if (job.state) {
@@ -370,7 +380,8 @@ export const defaultDiscoveryJobHandler: DiscoveryJobHandler = async (job, ctx) 
         `(accepted=${ingestSummary.acceptedCount}, duplicates=${ingestSummary.duplicateCount}, ` +
         `updated=${ingestSummary.updatedCount}, rejected=${batchResult.rejectedCount + ingestSummary.rejectedCount}, ` +
         `evidence=${ingestSummary.evidenceInsertedCount}, autoPublished=${ingestSummary.autoPublishedCount}, ` +
-        `cached=${batchResult.cached}).`,
+        `cached=${batchResult.cached}).` +
+        (identities ? ` Pending matches: ${identities.merged} merged, ${identities.branches} branches published.` : ''),
     };
   } catch (err) {
     await recordSourceCircuitFailure(ctx.env.DB, job.sourceId, err, ctx.now).catch(() => {});
