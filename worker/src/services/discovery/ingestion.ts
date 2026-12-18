@@ -255,23 +255,10 @@ async function persistIdentityLinks(
   const corroboratingPeerIds: string[] = [];
 
   try {
-    for (const match of matches) {
-      // Reuse existing canonical_group_id if the matched discovered record already belongs to one.
-      let canonicalGroupId = `grp_${match.candidateId}`;
-      if (match.targetKind === 'discovered_business') {
-        const existingGroup = await db
-          .prepare(
-            `SELECT canonical_group_id FROM business_identity_links
-             WHERE discovered_business_id = ? OR matched_discovered_business_id = ?
-             ORDER BY created_at ASC LIMIT 1`,
-          )
-          .bind(match.candidateId, match.candidateId)
-          .first<{ canonical_group_id: string }>();
-        if (existingGroup?.canonical_group_id) {
-          canonicalGroupId = existingGroup.canonical_group_id;
-        }
-      }
-
+    // Resolve groups inside the inserts so even five matches take one D1 call.
+    // Each batch finishes before the next candidate runs its duplicate checks.
+    const inserts = matches.map((match) => {
+      const peerId = match.targetKind === 'discovered_business' ? match.candidateId : null;
       const linkDecision =
         match.classification === 'likely_duplicate' &&
         match.conflicts.length === 0 &&
@@ -296,20 +283,24 @@ async function persistIdentityLinks(
             ? 'confirmed_same_entity'
             : 'open';
 
-      const res = await db
+      return db
         .prepare(
           `INSERT OR IGNORE INTO business_identity_links (
             id, canonical_group_id, discovered_business_id,
             matched_discovered_business_id, matched_business_id,
             decision, match_score, matched_signals_json, conflicts_json,
             reason, resolution_status, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, COALESCE((
+            SELECT canonical_group_id FROM business_identity_links
+            WHERE discovered_business_id = ? OR matched_discovered_business_id = ?
+            ORDER BY created_at ASC LIMIT 1
+          ), ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           `idl_${crypto.randomUUID()}`,
-          canonicalGroupId,
+          peerId, peerId, `grp_${match.candidateId}`,
           candidateId,
-          match.targetKind === 'discovered_business' ? match.candidateId : null,
+          peerId,
           match.targetKind === 'business' ? match.candidateId : null,
           linkDecision,
           Math.max(0, Math.min(1, match.score)),
@@ -319,16 +310,13 @@ async function persistIdentityLinks(
           resolutionStatus,
           retrievedAt,
           retrievedAt,
-        )
-        .run();
-
-      if (Number(res.meta?.changes ?? 0) === 1) {
-        linksCreated += 1;
-      }
-    }
+        );
+    });
+    const results = await db.batch(inserts);
+    linksCreated = results.filter(result => result.meta.changes === 1).length;
   } catch (err) {
     if (isMissingSchemaError(err)) {
-      return { linksCreated: 0, corroboratingPeerIds };
+      return { linksCreated: 0, corroboratingPeerIds: [] };
     }
     throw err;
   }
@@ -825,32 +813,34 @@ async function findCrossSourceMatches(
       }
     }
 
-    // 2. Compare against other active discovered candidates
-    const discClauses: string[] = [];
-    const discBinds: unknown[] = [candidateId];
+    // A single state-wide LIMIT can hide every match after the first 50
+    // discoveries. Give each indexed signal a bounded shortlist and include
+    // recent inserts from this page. IN deduplicates overlapping rowids.
+    const shortlists: string[] = [];
+    const discBinds: string[] = [];
+    function shortlist(condition: string, ...values: string[]) {
+      shortlists.push(`SELECT rid FROM (
+        SELECT rowid AS rid FROM discovered_businesses
+        WHERE id != ? AND review_status NOT IN ('rejected', 'duplicate')
+          AND ${condition}
+        ORDER BY rowid DESC LIMIT 50
+      )`);
+      discBinds.push(candidateId, ...values);
+    }
     if (candidate.state) {
-      discClauses.push("LOWER(COALESCE(state, '')) = ?");
-      discBinds.push(candidate.state.trim().toLowerCase());
+      shortlist("LOWER(COALESCE(state, '')) = ?", candidate.state.trim().toLowerCase());
+      shortlist('normalized_name = ? AND state = ?', candidate.normalizedName, candidate.state);
     }
-    if (normalizedPhone) {
-      discClauses.push('normalized_phone = ?');
-      discBinds.push(normalizedPhone);
-    }
-    if (canonicalDomain) {
-      discClauses.push('canonical_domain = ?');
-      discBinds.push(canonicalDomain);
-    }
+    if (normalizedPhone) shortlist('normalized_phone = ?', normalizedPhone);
+    if (canonicalDomain) shortlist('canonical_domain = ?', canonicalDomain);
 
-    if (discClauses.length > 0) {
+    if (shortlists.length > 0) {
       const discRes = await db
         .prepare(
           `SELECT id, source_id, source_record_id, name, category, state, lga, address,
                   phone, secondary_phone, website, latitude, longitude
            FROM discovered_businesses
-           WHERE id != ?
-             AND review_status NOT IN ('rejected', 'duplicate')
-             AND (${discClauses.join(' OR ')})
-           LIMIT 50`,
+           WHERE rowid IN (${shortlists.join(' UNION ALL ')})`,
         )
         .bind(...discBinds)
         .all<MatchComparisonRow>();

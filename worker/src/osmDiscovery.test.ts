@@ -986,7 +986,7 @@ test('Nigeria OSM extract covers every scan area in cursor order and supports a 
     }
   }
   assert.ok(count > 10000);
-  const result = await osmSourceAdapter.discover({ bbox: nationalGrid[0], maxResults: 25 }, {
+  const result = await osmSourceAdapter.discover({ bbox: nationalGrid[0], maxResults: 50 }, {
     OSM_OVERPASS_URL: FIXTURE_ENDPOINT,
     OSM_SNAPSHOT_FALLBACK: 'true',
     ASSETS: { fetch: async () => Response.json({ schema: 1, asOf, ...cells[0] }) } as unknown as Fetcher,
@@ -994,8 +994,8 @@ test('Nigeria OSM extract covers every scan area in cursor order and supports a 
     scan: { cycle: 1, cell: 0, after: null }, now: Date.parse(asOf) + 1000,
     fetchImpl: async () => new Response('', { status: 504 }),
   });
-  assert.equal(result.totalRawElements, 25);
+  assert.equal(result.totalRawElements, 50);
   assert.ok(result.candidates.length > 0);
   assert.equal(result.snapshot?.asOf, Date.parse(asOf));
-  assert.deepEqual(result.nextScan?.after, { type: cells[0].rows[24][0], id: cells[0].rows[24][1] });
+  assert.deepEqual(result.nextScan?.after, { type: cells[0].rows[49][0], id: cells[0].rows[49][1] });
 });

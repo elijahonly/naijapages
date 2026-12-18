@@ -1344,6 +1344,61 @@ test('National grid includes every state capital, stays bounded and wraps after 
   assert.throws(() => advanceScan(last, [{ type: 'way', id: 2 }, { type: 'node', id: 3 }], 2));
 });
 
+test('Hourly discovery processes 50 features, holds a duplicate and resumes at feature 51', async () => {
+  const ctx = await setupE2ED1();
+  const { DB } = ctx.env;
+  const start = Date.UTC(2026, 11, 18, 8);
+  try {
+    await ensureDefaultDiscoverySources(DB, start);
+    await DB.prepare("UPDATE discovery_sources SET permission_status='approved', enabled=1, reliability_score=0.6 WHERE id='openstreetmap_overpass'").run();
+    const settings = await updateDiscoveryBotSettings(DB, {
+      autoPublishEnabled: true, autoPublishMinConfidence: 0.4, autoPublishMinSources: 1,
+    }, ADMIN_ACTOR.email, start);
+    assert.equal(settings.maxBatchSize, 50);
+
+    // Many branches exercise the full identity shortlist. The final node
+    // repeats the first location under a different OpenStreetMap ID.
+    const rows = Array.from({ length: 49 }, (_, i) => ({
+      type: 'node', id: i + 1, lat: 5.525 + Math.floor(i / 7) * 0.005, lon: 7.45 + (i % 7) * 0.005,
+      tags: { name: 'Cedar Market', shop: 'supermarket' },
+    }));
+    rows.push({ ...rows[0], id: 50 });
+    const runPage = async (time: number, elements: typeof rows) => {
+      const tick = await handleDiscoveryScheduled({ cron: DISCOVERY_CRON, scheduledTime: time }, ctx.env);
+      assert.equal(tick.enqueuedJobIds.length, 1);
+      const queries: string[] = [];
+      const result = await handleDiscoveryQueueBatch(
+        buildQueueBatch(ctx.sentMessages.splice(0)).batch, ctx.env, undefined,
+        { now: time + 500, skipCache: true, fetchImpl: async (_url, init) => {
+          queries.push(new URLSearchParams(String(init?.body)).get('data') ?? '');
+          return makeOverpassResponse(elements);
+        } },
+      );
+      assert.equal(result.results[0].outcome, 'completed');
+      assert.equal(queries.length, 1);
+      assert.match(queries[0], /out body center asc 50;$/);
+      return queries[0];
+    };
+    await runPage(start, rows);
+    assert.equal(await DB.prepare("SELECT count(*) AS n FROM discovered_businesses WHERE lifecycle_status='published'").first('n'), 49);
+    assert.equal(await DB.prepare("SELECT count(*) AS n FROM business_monitoring").first('n'), 49);
+    assert.equal(await DB.prepare(`SELECT d.source_record_id FROM bot_review_queue q
+      JOIN discovered_businesses d ON d.id = q.discovered_business_id
+      WHERE q.review_status='pending' AND q.review_reason='possible_duplicate' AND d.review_status='needs_review'`
+    ).first('source_record_id'), 'node/50');
+    assert.deepEqual((await readNationalScan(DB)).cursor.after, { type: 'node', id: 50 });
+
+    await updateDiscoveryBotSettings(DB, { maxBatchSize: 500 }, ADMIN_ACTOR.email, start + 1000);
+    // Fifty older results in this state must not hide a new duplicate.
+    const bakery = { ...rows[0], id: 51, tags: { name: 'Amber Foods', shop: 'bakery' } };
+    const nextQuery = await runPage(start + 3600000, [bakery, { ...bakery, id: 52 }]);
+    assert.match(nextQuery, /\(if:id\(\) > 50\)/);
+    assert.equal((await readNationalScan(DB)).cursor.cell, 1);
+    assert.equal(await DB.prepare("SELECT review_status FROM discovered_businesses WHERE source_record_id='node/52'").first('review_status'), 'needs_review');
+    assert.equal(await DB.prepare("SELECT count(*) AS n FROM discovered_businesses WHERE lifecycle_status='published'").first('n'), 50);
+  } finally { await ctx.dispose(); }
+});
+
 test('Hourly scan does not skip a full page, a rejected last row, in-flight work or a failed request', async () => {
   const ctx = await setupE2ED1();
   const { DB } = ctx.env;
