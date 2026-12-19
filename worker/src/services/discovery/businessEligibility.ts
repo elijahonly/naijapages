@@ -16,7 +16,7 @@ const words = (value: unknown) => typeof value === 'string'
   ? value.normalize('NFKC').toLowerCase().replace(/[’']/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim() : '';
 const streetEnd = /\b(?:road|rd|street|str|st|avenue|ave|crescent|cres|close|cl|drive|dr|lane|ln|boulevard|blvd|way|express\s?way|highway|hwy|bypass|junction|roundabout|bus\s?stop|flyover|bridge|layout|cul de sac|axis|access route|ring road|service lane)(?: \d+[a-z]?)?$/;
 const numbered = /^(?:(?:no|number|plot|block|house|flat|unit|km|kilometre|suite|shop) *)?\d+[a-z]?\b/;
-const activity = /\b(?:banks?|plc|ltd|limited|enterprises?|ventures?|services?|hospitals?|clinics?|health|medical|pharmac(?:y|ies)|chemist|schools?|academy|college|university|library|hotels?|guest\s?house|lodge|suites?|resort|restaurant|bar|cafe|kitchen|boutique|stores?|supermarket|mall|bakery|bakes|laundry|cleaners|salon|barbers?|tailors?|fashion|studio|logistics|motors|filling station|fuel station|business cent(?:er|re)|office|telecom|shop|mart|foods?|grill|spa|cinema|microfinance)\b/;
+const activity = /\b(?:banks?|plc|ltd|limited|agency|enterprises?|ventures?|services?|hospitals?|clinics?|health|phc|medical|maternity|nursing home|care home|pharmac(?:y|ies)|chemist|schools?|academy|college|university|library|hotels?|guest\s?house|lodge|suites?|resort|restaurant|bar|cafe|kitchen|boutique|stores?|supermarket|mall|bakery|bakes|laundry|cleaners|salon|barbers?|plumbing|tailors?|fashion|studio|logistics|motors|filling station|fuel station|business cent(?:er|re)|office|telecom|shop|mart|foods?|grill|spa|cinema|microfinance)\b/;
 const accommodation = /\b(?:serviced|short\s?(?:lets?|stays?|rentals?)|holiday|vacation|rentals?|airbnb|guest\s?house|lodge|suites?|hotels?|resort|hostels?|stays|bed and breakfast)\b/;
 const civic = /^(?:amenity:(?:townhall|courthouse|police|fire_station|place_of_worship|grave_yard|parking|bus_stop)|office:(?:government|diplomatic|political_party|religion|military)|building:(?:church|mosque|government))$/;
 const tag = (tags: Tags, key: string) => typeof tags[key] === 'string' ? tags[key].trim().toLowerCase() : '';
@@ -35,7 +35,7 @@ export function nonBusinessReason(place: Place, raw?: unknown): Exclusion | null
   if ((road && !['no','services','rest_area'].includes(road)) || tag(tags,'route') === 'road' ||
       tag(tags,'type') === 'associatedstreet' || tag(tags,'junction') === 'roundabout') return 'address_only';
   if (['private','no','residents'].includes(tag(tags,'access')) || tag(tags,'residential') === 'private' ||
-      ['office','shop','tourism'].some(k => /^(private|residential|house|home)$/.test(tag(tags,k)))) return 'residential';
+      ['office','shop','tourism'].some(k => /^(residential|house|home)$/.test(tag(tags,k)))) return 'residential';
   if (civic.test(category) || ['amenity','office','building'].some(k => civic.test(k + ':' + tag(tags,k))) ||
       ['boundary','route'].includes(tag(tags,'type')) || tag(tags,'boundary') === 'administrative' ||
       ['demolished','abandoned','disused','vacant','ruins','construction'].includes(building) ||
@@ -54,6 +54,7 @@ export function nonBusinessReason(place: Place, raw?: unknown): Exclusion | null
     const value = tag(tags,k) || (category.startsWith(k + ':') ? category.slice(k.length + 1) : '');
     return value && !/^(yes|no|other|unknown|vacant|company|variety_store|general|private|residential)$/.test(value);
   });
+  if (tag(tags,'office') === 'private' && !business && !/\b(?:agency|hub|consulting|company)\b/.test(name)) return 'insufficient_identity';
   if (housing && !specificTrade && !business && !lodging) return 'residential';
   if ((tag(tags,'place') || tag(tags,'natural')) && !specificTrade && !business && !lodging) return 'non_business_feature';
   // Tag-only classification is also used without a name. Normalization and
@@ -67,11 +68,16 @@ export function nonBusinessReason(place: Place, raw?: unknown): Exclusion | null
   const house = words(tags['addr:housenumber']);
   // Preserve a trading name followed by a branch address. Restaurants and
   // hotels also use location-like names such as “Silk Road” or “House 42”.
+  // Some businesses include a number in their trading name, then append
+  // their own address. A street named after a school is still an address.
+  const provider = /^(?:amenity|healthcare|building):(hospital|clinic|doctors|pharmacy|school)$/;
+  const numberedProvider = (provider.test(category) || ['amenity','healthcare','building'].some(k => provider.test(k + ':' + tag(tags,k)))) &&
+    /\b(?:hospital|clinic|medical|pharmacy|health centre|school) [a-z0-9]+ /.test(first);
   const numberedAddress = /^(?:no |number |plot |flat |block |house |unit |shop )?\d+[a-z]?(?: \d+[a-z]?)?$/.test(name);
   if (name === street || (house && name === house + ' ' + street) ||
       (name === full && (numbered.test(name) || streetEnd.test(first) || !business))) return 'address_only';
   if ((numberedAddress && !((foodVenue || hotel) && name.startsWith('house '))) ||
-      (streetEnd.test(first) && (numbered.test(first) || (!business && !lodging && !foodVenue))) ||
+      (streetEnd.test(first) && !numberedProvider && (numbered.test(first) || (!business && !lodging && !foodVenue))) ||
       (numbered.test(name) && !business && !lodging && /\b(?:street|road|rd|avenue|close|lane|junction|expressway|highway|crescent|off)\b/.test(name))) {
     return 'address_only';
   }
