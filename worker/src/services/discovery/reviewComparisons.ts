@@ -1,13 +1,32 @@
 import { haversineDistanceMeters } from './deduplication';
 import { isWithinNigeriaBounds } from '../../lib/discoveryValidation';
+import { safeGoogleMapsUrl } from '../../lib/validation';
 
 type Row = Record<string, unknown>;
 const nullable = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null;
 
-function coordinates(row: Row) {
-  const { latitude, longitude } = row;
+function validPoint(latitude: unknown, longitude: unknown) {
   return typeof latitude === 'number' && typeof longitude === 'number' && isWithinNigeriaBounds(latitude, longitude)
     ? { latitude, longitude } : null;
+}
+
+// A member can provide a pin through a Maps link. Never mistake the @camera
+// centre for a pin, follow a short link, or pick a stop from a set of directions.
+function mapPin(value: unknown) {
+  const safe = safeGoogleMapsUrl(value);
+  if (!safe) return null;
+  const { hostname, pathname, searchParams } = new URL(safe);
+  if (!/^(www\.|maps\.)?google\.com(\.ng)?$/.test(hostname)) return null;
+  if (/^\/maps\/place\//.test(pathname)) {
+    const points = [...pathname.matchAll(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)(?=!|\/|$)/g)];
+    if (points.length !== 1) return null;
+    return validPoint(Number(points[0][1]), Number(points[0][2]));
+  }
+  if (!/^(\/maps(\/search)?)?\/?$/.test(pathname) || searchParams.has('query_place_id')) return null;
+  const queries = [...searchParams.getAll('q'), ...searchParams.getAll('query')];
+  if (queries.length !== 1) return null;
+  const pair = queries[0].trim().match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+  return pair ? validPoint(Number(pair[1]), Number(pair[2])) : null;
 }
 
 // Project the same fields on both sides. Never expose a raw provider payload,
@@ -20,7 +39,7 @@ export function reviewListing(row: Row) {
     state: nullable(row.state), phone: nullable(row.phone), secondaryPhone: nullable(row.secondary_phone),
     email: nullable(row.email), website: nullable(row.website), openingHours: nullable(row.opening_hours),
     sourceId: nullable(row.source_id), sourceUrl: nullable(row.source_url), mapUrl: nullable(row.google_map_url),
-    branch: nullable(row.branch), coordinates: coordinates(row),
+    branch: nullable(row.branch), coordinates: validPoint(row.latitude, row.longitude) ?? mapPin(row.google_map_url),
   };
 }
 

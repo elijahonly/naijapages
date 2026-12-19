@@ -1939,6 +1939,21 @@ test('review page loads current comparisons, guards merge targets and filters ac
     assert.equal(updated[0].listing?.coordinates,null);
     assert.equal(updated[0].canMerge,true);
     assert.equal(updated.find(m=>m.candidateId===target.id)?.canMerge,false);
+    const withMap = async (url: string) => {
+      await DB.prepare("UPDATE businesses SET google_map_url=? WHERE id='member'").bind(url).run();
+      return (await getAdminReviewPage(DB,options)).items[0].duplicateCandidates[0];
+    };
+    for (const url of ['https://maps.google.com/?q=5.525%2C+7.45',
+      'https://www.google.com/maps/place/North/@6.1,7.5,17z/data=!8m2!3d5.525!4d7.45!16sabc']) {
+      const pinned = await withMap(url);
+      assert.deepEqual(pinned.listing?.coordinates,{latitude:5.525,longitude:7.45});
+      assert.ok('distanceMeters' in pinned && pinned.distanceMeters === 11);
+    }
+    for (const url of ['https://google.com/maps/place/North/@6.1,7.5,17z',
+      'https://google.com/maps/dir/North/South/data=!3d5.525!4d7.45',
+      'https://google.com/maps/search/?query=0,0', 'https://maps.app.goo.gl/abc?q=5.525,7.45']) {
+      assert.equal((await withMap(url)).listing?.coordinates,null);
+    }
     await DB.prepare("UPDATE business_identity_links SET resolution_status='confirmed_distinct_branch' WHERE id='link'").run();
     const separate = (await getAdminReviewPage(DB,options)).items[0].duplicateCandidates;
     assert.equal(separate.some(m=>m.canMerge),false);

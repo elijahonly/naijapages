@@ -12,7 +12,8 @@ export function linkUrl(value?: string | null) {
 
 export function mapLink(listing: ReviewListing) {
   const p = listing.coordinates;
-  if (!p) return linkUrl(listing.mapUrl);
+  const original = linkUrl(listing.mapUrl);
+  if (original || !p) return original;
   return `https://www.openstreetmap.org/?mlat=${p.latitude}&mlon=${p.longitude}#map=18/${p.latitude}/${p.longitude}`;
 }
 
