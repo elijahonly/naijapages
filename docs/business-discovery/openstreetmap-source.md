@@ -44,11 +44,18 @@ The discovery connector layer lives under `worker/src/services/discovery/sources
 | Commercial `building=*` | `hotel`, `hospital`, `clinic`, `school`, `supermarket`, `retail`, `commercial`, `office`, `warehouse`, `restaurant` | Mapped to corresponding category |
 
 ### Explicit Rejections
+
+- Both live and backup scans check the listing name against the map tags before scoring it. A street address such as `690 Milford Okilo Road` is excluded even if tagged `tourism=apartment`. The scan still advances past rejected entries.
+- The filter excludes private residences, road features, civic infrastructure such as police stations and government offices, and generic names such as “Shop”. A named bakery operating from a house, a guest house or a bank with its street in the branch name can still qualify.
 - Unnamed features (missing both `name` and `name:en`).
-- Residential & generic buildings (`building=yes`, `house`, `residential`, `apartments`, `detached`, `bungalow`, `garage`, `shed`, `construction`, etc.).
+- Residential and generic buildings without evidence of a trading activity.
 - Non-business amenities (`bench`, `waste_basket`, `toilets`, `parking`, `post_box`, `fountain`, `shelter`, `vending_machine`, etc.).
 - Features missing valid geometry (`lat`/`lon`, `center`, `bounds`, or `geometry`) or falling outside Nigeria geographic bounds (`lat 4.0..14.1`, `lng 2.5..15.0`).
 - Missing optional attributes (`phone`, `website`, `email`, `opening_hours`, `addr:state`, `addr:lga`) remain strictly `null` and are **never** fabricated.
+
+### Screening earlier imports
+
+Open **Business Intelligence → Bot Controls → Check existing listings**. The preview groups eligible OpenStreetMap imports by reason. Review the names and select the records to hide. Owner submissions, human decisions and active reviews are protected. The server checks each selection again before applying it, skips changed records and keeps the reason in **Monitoring & History**. Hiding a record removes it from publication, rejects its pending discovery reviews and stops routine monitoring without deleting evidence.
 
 ---
 

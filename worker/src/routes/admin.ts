@@ -58,6 +58,7 @@ import {
   type AdminReviewAction,
 } from '../services/discovery';
 import { resolvePendingIdentities } from '../services/discovery/identityResolution';
+import { hideNonBusinesses, previewNonBusinesses } from '../services/discovery/nonBusinessCleanup';
 import { parseDiscoveryConfig } from '../services/discovery/config';
 import type { AppEnv } from '../types';
 
@@ -505,6 +506,29 @@ adminRoutes.get('/discovery/review-queue', async (c) => {
       status, limit, group: c.req.query('group'), search: c.req.query('search'),
       offset: parseNumberParam(c.req.query('offset')),
     }));
+  } catch (err) {
+    return handleRouteError(c, err);
+  }
+});
+
+adminRoutes.get('/discovery/non-businesses', async (c) => {
+  try {
+    c.header('Cache-Control','private, no-store');
+    return jsonOk(c, await previewNonBusinesses(c.env.DB, Number(c.req.query('after') ?? 0)));
+  } catch (err) {
+    return handleRouteError(c, err);
+  }
+});
+
+adminRoutes.post('/discovery/non-businesses', async (c) => {
+  try {
+    const config = parseDiscoveryConfig(c.env);
+    const settings = await getDiscoveryBotSettings(c.env.DB);
+    if (!config.enabled || config.dryRun || settings.globalPaused || settings.discoveryPaused) {
+      return c.json({ ok: false, error: { code: 'PAUSED', message: 'Live discovery must be enabled to hide listings.' } }, 409);
+    }
+    const body = await readJsonBody(c);
+    return jsonOk(c, await hideNonBusinesses(c.env.DB, c.get('authUser')!, body.selected));
   } catch (err) {
     return handleRouteError(c, err);
   }

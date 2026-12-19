@@ -16,6 +16,7 @@ import { advanceScan, nationalGrid, nigeriaStateAt, readNationalScan } from './s
 import { STATE_CAPITALS } from '../../src/data/geo/capitals';
 import { geminiReviewAssist } from './services/discovery/gemini';
 import { decideIdentity, resolvePendingIdentities } from './services/discovery/identityResolution';
+import { previewNonBusinesses, hideNonBusinesses } from './services/discovery/nonBusinessCleanup';
 import {
   acquireSourceRateLimitSlot,
   applyMonitoringSignalToD1,
@@ -1958,4 +1959,84 @@ test('review page loads current comparisons, guards merge targets and filters ac
     const separate = (await getAdminReviewPage(DB,options)).items[0].duplicateCandidates;
     assert.equal(separate.some(m=>m.canMerge),false);
   } finally { await ctx.dispose(); }
+});
+
+test('screening precedes publication and identity resolution, cleanup protects edits and is repeatable', async () => {
+  const ctx = await setupE2ED1();
+  const { DB } = ctx.env;
+  const now = Date.UTC(2026,11,19,9);
+  try {
+    await ensureDefaultDiscoverySources(DB, now);
+    await DB.prepare("UPDATE discovery_sources SET permission_status='approved',enabled=1 WHERE id='openstreetmap_overpass'").run();
+    await updateDiscoveryBotSettings(DB,{autoPublishEnabled:true,autoPublishMinConfidence:0.4,autoPublishMinSources:1},ADMIN_ACTOR.email,now);
+    const page = await osmSourceAdapter.discover({ bbox:nationalGrid[0],state:'Abia',maxResults:7 },ctx.env,{
+      now,skipCache:true,fetchImpl:async()=>makeOverpassResponse([
+        'Ada Bakery','Aba Furniture','Pine Mart','Sunrise Electronics','Great Carpets','Luna Designs','690 Milford Okilo Road',
+      ].map((name,i)=>({type:'node',id:100+i,lat:5.525+i/100,lon:7.45,tags:{name,shop:'variety_store'}}))),
+    });
+    assert.equal(page.candidates.length,6);
+    assert.equal(page.rejectionReasons.address_only,1);
+    const address = { ...page.candidates[0], sourceRecordId:'node/900',name:'28 Baybridge Road',confidenceScore:1 };
+    const report = await ingestDiscoveredCandidates(DB,{attribution:OSM_ATTRIBUTION,candidates:[...page.candidates,address],retrievedAt:now});
+    assert.equal(report.rejectionReasons.address_only,1);
+    const rows = (await DB.prepare('SELECT id,name FROM discovered_businesses ORDER BY source_record_id').all<{id:string;name:string}>()).results;
+    assert.equal(rows.length,6);
+    const [good,road,house,reviewed,changed,inReview] = rows;
+    const place = {name:'28 Baybridge Road',state:'Abia',category:'Retail',subcategory:'shop:variety_store',latitude:5.53,longitude:7.45};
+    assert.equal(decideIdentity(place,{...place,longitude:7.48}),null);
+    assert.equal(decideIdentity({...place,name:'Luna',raw_source_data_json:'{"tags":{"access":"private"}}'},
+      {...place,name:'Luna',longitude:7.48}),null);
+
+    // Simulate historic rows from the unfiltered snapshot.
+    for (const [i,row] of [road,house,reviewed,changed,inReview].entries()) {
+      await DB.prepare('UPDATE discovered_businesses SET name=? WHERE id=?')
+        .bind(row===house?'Private Residence':(i+1)+' Baybridge Road',row.id).run();
+    }
+    for (const row of [house,inReview]) {
+      await DB.prepare("UPDATE discovered_businesses SET review_status='needs_review',lifecycle_status='pending_admin_review' WHERE id=?").bind(row.id).run();
+      await DB.prepare(`INSERT INTO bot_review_queue
+        (id,discovered_business_id,review_reason,suggested_action,review_status,created_at,updated_at)
+        VALUES (?,?,'possible_duplicate','merge_duplicate',?,0,0)`).bind('review-'+row.id,row.id,row===house?'pending':'in_review').run();
+    }
+    await DB.prepare(`INSERT INTO business_change_history
+      (id,discovered_business_id,field_changed,change_source,applied_mode,created_at)
+      VALUES ('manual',?,'name','admin_review','admin_approved',0)`).bind(reviewed.id).run();
+    const result = await previewNonBusinesses(DB,0);
+    assert.deepEqual(result.items.map(m=>m.id),[road.id,house.id,changed.id]);
+    assert.ok(await getBusinessById(DB,road.id));
+    await DB.prepare('UPDATE discovered_businesses SET updated_at=updated_at+1 WHERE id=?').bind(changed.id).run();
+    const selections = [...result.items,{id:good.id,version:now},{id:reviewed.id,version:now}];
+    assert.equal((await hideNonBusinesses(DB,ADMIN_ACTOR,selections,now+100)).hidden,2);
+    assert.equal((await hideNonBusinesses(DB,ADMIN_ACTOR,selections,now+200)).hidden,0);
+    assert.equal(await getBusinessById(DB,road.id),null);
+    for (const row of [good,reviewed,changed]) assert.ok(await getBusinessById(DB,row.id));
+    assert.equal(await DB.prepare('SELECT review_status FROM bot_review_queue WHERE discovered_business_id=?').bind(house.id).first('review_status'),'rejected');
+    assert.equal(await DB.prepare('SELECT health_status FROM business_monitoring WHERE discovered_business_id=?').bind(road.id).first('health_status'),'archived');
+    assert.equal(await DB.prepare("SELECT count(*) AS n FROM business_change_history WHERE id GLOB 'filter_*'").first('n'),2);
+    assert.equal((await previewNonBusinesses(DB,0)).items.length,1);
+    await assert.rejects(hideNonBusinesses(DB,ADMIN_ACTOR,[]));
+  } finally { await ctx.dispose(); }
+});
+
+test('the bot skips a whole snapshot page of non-businesses and resumes at the next shop', async () => {
+  const bbox = nationalGrid[0];
+  const env = {
+    OSM_SNAPSHOT_FALLBACK:'true', OSM_OVERPASS_URL:'https://overpass.example.org/api/interpreter',
+    ASSETS: { async fetch() {
+      return Response.json({ schema:1, asOf:'2026-12-16T21:21:18Z', ...bbox, rows:[
+        ['node',4,5.525,7.49,'13 Market Road','shop','variety_store'],
+        ['node',5,5.529,7.49,'28 Baybridge Road','tourism','apartment'],
+        ['way',6,5.528,7.49,'Abia Books','shop','books'],
+      ] });
+    } } as unknown as Fetcher,
+  };
+  const request = { bbox,maxResults:2 };
+  const options = { now:Date.UTC(2026,11,19),skipCache:true,fetchImpl:async()=>new Response('',{status:504}) };
+  const first = await osmSourceAdapter.discover(request,env,{...options,scan:{cycle:1,cell:0,after:null}});
+  assert.equal(first.candidates.length,0);
+  assert.equal(first.rejectedCount,2);
+  assert.deepEqual(first.nextScan?.after,{type:'node',id:5});
+  const next = await osmSourceAdapter.discover(request,env,{...options,scan:first.nextScan});
+  assert.deepEqual(next.candidates.map(c=>c.name),['Abia Books']);
+  assert.equal(next.nextScan?.cell,1);
 });

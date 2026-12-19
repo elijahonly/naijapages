@@ -16,6 +16,7 @@
  * - Preserves all historical evidence and self-heals missing initial evidence on re-import.
  */
 import { isWithinNigeriaBounds } from '../../lib/discoveryValidation';
+import { nonBusinessReason } from './businessEligibility';
 import {
   getDiscoveryBotSettings,
   recordBusinessChangeHistory,
@@ -127,6 +128,8 @@ function validateCandidateBeforePersistence(
   if (!candidate.normalizedName || !candidate.normalizedName.trim()) {
     return { ok: false, reason: 'missing_normalized_name' };
   }
+  const exclusion = nonBusinessReason(candidate, candidate.rawSourceData?.tags);
+  if (exclusion) return { ok: false, reason: exclusion };
   const hasLat = candidate.latitude !== null && candidate.latitude !== undefined;
   const hasLon = candidate.longitude !== null && candidate.longitude !== undefined;
   if (hasLat !== hasLon) {
@@ -824,7 +827,7 @@ async function findCrossSourceMatches(
     function shortlist(condition: string, ...values: string[]) {
       shortlists.push(`SELECT rid FROM (
         SELECT rowid AS rid FROM discovered_businesses
-        WHERE id != ? AND review_status NOT IN ('rejected', 'duplicate')
+        WHERE id != ? AND review_status NOT IN ('rejected', 'duplicate', 'archived')
           AND ${condition}
         ORDER BY rowid DESC LIMIT 50
       )`);

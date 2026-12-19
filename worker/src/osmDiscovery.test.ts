@@ -999,3 +999,51 @@ test('Nigeria OSM extract covers every scan area in cursor order and supports a 
   assert.equal(result.snapshot?.asOf, Date.parse(asOf));
   assert.deepEqual(result.nextScan?.after, { type: cells[0].rows[49][0], id: cells[0].rows[49][1] });
 });
+
+test('filters misleading map tags using the listing name, road and private access signals', () => {
+  for (const tags of [
+    {name:'690 Milford Okilo Road',tourism:'apartment'},
+    {name:'21 Baybridge Road',shop:'variety_store'},
+    {name:'No. 23B, Market Street, Enugu',office:'yes'},
+    {name:'12A Allen Ave.',shop:'yes'},
+    {name:'Lagos–Ibadan Expressway',office:'company'},
+    {name:'Airport Rd',shop:'electronics'},
+    {name:'Old Mill',shop:'yes',highway:'residential'},
+    {name:'Central',office:'yes','addr:street':'Central'},
+    {name:'My House',shop:'convenience'},
+    {name:'Akin’s Home',tourism:'apartment'},
+    {name:'Private residence',tourism:'guest_house'},
+    {name:'Bello Family Compound',office:'company'},
+    {name:'Staff Quarters',office:'security'},
+    {name:'Guard Lodge',access:'private',tourism:'chalet'},
+    {name:'RCC Estate',tourism:'apartment'},
+    {name:'Mama Musa',building:'house',shop:'yes'},
+    {name:'Federal Secretariat',office:'government'},
+    {name:'District Police',amenity:'police'},
+    {name:'Abandoned Shop',shop:'convenience',disused:'yes'},
+    {name:'Store',shop:'yes'},
+  ]) {
+    assert.equal(classifyOsmBusinessTags(tags), null, tags.name);
+    const result = normalizeOsmElement({type:'node',id:1,lat:6.45,lon:3.3,tags});
+    assert.equal(result.ok,false,tags.name);
+  }
+});
+
+test('keeps real businesses with street addresses, home workshops and named accommodation', () => {
+  for (const tags of [
+    {name:'Access Bank Presidential Road',amenity:'bank'},
+    {name:'Road 7 Pharmacy',amenity:'pharmacy','addr:street':'Road 7'},
+    {name:'Ifeoma Bakes',shop:'bakery',building:'house','addr:street':'Baybridge Road','addr:housenumber':'21'},
+    {name:'Amina',craft:'tailor',building:'residential'},
+    {name:'Cedar Maternity Home',amenity:'hospital'},
+    {name:'Kingdom Maternity Home',healthcare:'yes'},
+    {name:'Dambam Nursing Home',building:'hospital'},
+    {name:'44 Army Hospital No13 Abba Road',amenity:'hospital'},
+    {name:'1201 Agency',office:'private'},
+    {name:'Gardenia Guest House',tourism:'guest_house'},
+    {name:'Lagoon Serviced Apartments',tourism:'apartment'},
+    {name:'Golden Short-Let',tourism:'apartment',building:'apartments'},
+    {name:'Silk Road',amenity:'restaurant'},
+    {name:'Private Care Hospital',amenity:'hospital'},
+  ]) assert.ok(normalizeOsmElement({type:'node',id:1,lat:6.45,lon:3.3,tags}).ok,tags.name);
+});
