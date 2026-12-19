@@ -2,38 +2,29 @@ import React, { useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
-  Archive,
-  CheckCircle2,
   Database,
-  ExternalLink,
-  GitBranch,
   History,
   MapPin,
   PauseCircle,
   Play,
   RefreshCw,
   RotateCcw,
-  ShieldCheck,
   Sliders,
-  XCircle,
 } from 'lucide-react';
+import ReviewQueue from './ReviewQueue';
 import { friendlyError } from '../../lib/errors';
 import {
   actOnMonitoringRecord,
-  decideDiscoveryReviewItem,
-  resolveDiscoveryMatches,
   DiscoveryBotSettingsRow,
   DiscoveryChangeHistoryRow,
   DiscoveryJobRow,
   DiscoveryMonitoringRow,
   DiscoveryOverviewPayload,
-  DiscoveryReviewQueueRow,
   DiscoverySourceRow,
   fetchDiscoveryHistory,
   fetchDiscoveryJobs,
   fetchDiscoveryMonitoring,
   fetchDiscoveryOverview,
-  fetchDiscoveryReviewQueue,
   recoverDiscoveryJobsAdmin,
   retryDiscoveryJobAdmin,
   runManualDiscoveryJob,
@@ -54,7 +45,6 @@ import {
   Spinner,
   Tabs,
   Toggle,
-  useConfirm,
   useToast,
 } from '../ui';
 
@@ -140,12 +130,16 @@ function formatStatusLabel(value: string): string {
 
 export default function DiscoveryIntelligence() {
   const toast = useToast();
-  const confirm = useConfirm();
 
-  const [tab, setTab] = useState<SubTab>('overview');
+  const [tab, setTab] = useState<SubTab>(() => window.location.hash.endsWith('/intelligence/review') ? 'review' : 'overview');
+  const [reviewRefresh, setReviewRefresh] = useState(0);
+  const switchTab = (next: SubTab) => {
+    setTab(next);
+    const hash = next === 'review' ? '#/admin/intelligence/review' : '#/admin/intelligence';
+    window.history.replaceState(window.history.state, '', hash);
+  };
   const [stateSearch, setStateSearch] = useState('');
   const [zoneFilter, setZoneFilter] = useState<string>('ALL');
-  const [reviewStatusFilter, setReviewStatusFilter] = useState<string>('pending');
   const [busyId, setBusyId] = useState<string | null>(null);
 
   // Manual job form state
@@ -157,35 +151,8 @@ export default function DiscoveryIntelligence() {
   const [jobEndpointUrl, setJobEndpointUrl] = useState('');
   const [runningJob, setRunningJob] = useState(false);
 
-  // Inline candidate edit state
-  const [editingReviewId, setEditingReviewId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState<{
-    name: string;
-    category: string;
-    state: string;
-    lga: string;
-    address: string;
-    phone: string;
-    website: string;
-    email: string;
-  }>({
-    name: '',
-    category: '',
-    state: '',
-    lga: '',
-    address: '',
-    phone: '',
-    website: '',
-    email: '',
-  });
-
   // Queries
   const overview = useAdminQuery(fetchDiscoveryOverview, EMPTY_OVERVIEW, []);
-  const reviewQueue = useAdminQuery<DiscoveryReviewQueueRow[]>(
-    () => fetchDiscoveryReviewQueue(reviewStatusFilter, 80),
-    [],
-    [reviewStatusFilter],
-  );
   const jobs = useAdminQuery<DiscoveryJobRow[]>(() => fetchDiscoveryJobs(80), [], []);
   const monitoring = useAdminQuery<DiscoveryMonitoringRow[]>(
     () => fetchDiscoveryMonitoring(80),
@@ -219,88 +186,10 @@ export default function DiscoveryIntelligence() {
 
   const reloadAll = () => {
     overview.reload();
-    reviewQueue.reload();
+    setReviewRefresh(tick => tick + 1);
     jobs.reload();
     monitoring.reload();
     history.reload();
-  };
-
-  const resolveMatches = async () => {
-    setBusyId('resolve-matches');
-    try {
-      const result = await resolveDiscoveryMatches();
-      toast.success(`Checked ${result.checked} matches. Published ${result.branches} branches and merged ${result.merged} duplicates.`);
-      reloadAll();
-    } catch (err) {
-      toast.error(friendlyError(err, 'Could not check pending matches.'));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleReviewDecision = async (
-    item: DiscoveryReviewQueueRow,
-    action:
-      | 'approve_publish'
-      | 'reject'
-      | 'merge_duplicate'
-      | 'keep_separate_branch'
-      | 'edit_candidate'
-      | 'dismiss_alert'
-      | 'request_verification'
-      | 'confirm_relocation'
-      | 'confirm_closure'
-      | 'restore_archived',
-    target?: DiscoveryReviewQueueRow['duplicateCandidates'][number],
-  ) => {
-    let note: string | undefined;
-    if (action === 'reject' || action === 'confirm_closure' || action === 'merge_duplicate') {
-      const c = await confirm({
-        title:
-          action === 'confirm_closure'
-            ? 'Confirm permanent closure'
-            : action === 'merge_duplicate'
-              ? 'Merge as duplicate'
-              : 'Reject candidate',
-        message:
-          action === 'confirm_closure'
-            ? `Archive "${item.candidate?.name ?? item.id}" from public search? Historical evidence and audit trails are preserved and can be restored anytime.`
-            : action === 'merge_duplicate'
-              ? `Keep "${target?.targetName}" (${target?.candidateId}) and merge "${item.candidate?.name}" into it? Both source records will be retained.`
-              : `Record your decision for "${item.candidate?.name ?? item.id}".`,
-        confirmLabel:
-          action === 'confirm_closure'
-            ? 'Archive listing'
-            : action === 'merge_duplicate'
-              ? 'Mark duplicate'
-              : 'Reject candidate',
-        tone: action === 'reject' || action === 'confirm_closure' ? 'danger' : 'primary',
-        reason: {
-          label: 'Decision note',
-          placeholder: 'Optional rationale for the immutable audit log',
-          required: false,
-        },
-      });
-      if (!c.ok) return;
-      note = c.reason || undefined;
-    }
-
-    setBusyId(item.id);
-    try {
-      await decideDiscoveryReviewItem(item.id, {
-        action,
-        targetId: target?.candidateId,
-        note,
-        edits: editingReviewId === item.id ? editDraft : undefined,
-      });
-      if (editingReviewId === item.id) setEditingReviewId(null);
-      toast.success(`Review decision "${formatStatusLabel(action)}" saved.`);
-      reloadAll();
-    } catch (err) {
-      toast.error(friendlyError(err, 'Could not save review decision.'));
-    } finally {
-      setBusyId(null);
-    }
   };
 
   const handleToggleSource = async (
@@ -427,21 +316,6 @@ export default function DiscoveryIntelligence() {
     }
   };
 
-  const startEditCandidate = (item: DiscoveryReviewQueueRow) => {
-    if (!item.candidate) return;
-    setEditingReviewId(item.id);
-    setEditDraft({
-      name: item.candidate.name ?? '',
-      category: item.candidate.category ?? '',
-      state: item.candidate.state ?? '',
-      lga: item.candidate.lga ?? '',
-      address: item.candidate.address ?? '',
-      phone: item.candidate.phone ?? '',
-      website: item.candidate.website ?? '',
-      email: item.candidate.email ?? '',
-    });
-  };
-
   const m = overview.data.metrics;
   const automation = overview.data.automation;
   const scan = automation?.scan;
@@ -455,10 +329,17 @@ export default function DiscoveryIntelligence() {
   const cov = overview.data.coverage;
 
   return (
-    <div className="space-y-5">
+    <div className={tab === 'review' ? 'space-y-3 sm:space-y-5' : 'space-y-5'}>
+      {tab === 'review' && (
+        <div className="sm:hidden flex justify-between items-center gap-2">
+          <h1 className="text-xl font-black">Review queue</h1>
+          <Btn size="sm" icon={<RefreshCw size={14}/>} onClick={reloadAll}>Refresh</Btn>
+        </div>
+      )}
+      <div className={tab === 'review' ? 'hidden sm:block' : ''}>
       <PageHeader
-        title="Business Intelligence"
-        subtitle="Nationwide authentic business discovery, multi-source verification, deduplication, and continuous lifecycle monitoring across all 36 states and FCT."
+        title={tab === 'review' ? 'Review queue' : 'Business Intelligence'}
+        subtitle={tab === 'review' ? 'Review one listing at a time. Choose a case to see what needs your attention.' : 'Find new businesses, check listings and manage the discovery bot.'}
         actions={
           <div className="flex items-center gap-2">
             <Btn
@@ -491,11 +372,23 @@ export default function DiscoveryIntelligence() {
         }
       />
 
+      </div>
       {overview.error && <ErrorNote>{overview.error}</ErrorNote>}
 
+      {tab === 'review' && (
+        <select aria-label="Business Intelligence section" className={inputCls+' sm:hidden'}
+          value={tab} onChange={e => switchTab(e.target.value as SubTab)}>
+          <option value="overview">Overview &amp; Coverage</option>
+          <option value="review">Review Queue ({m.awaitingReview})</option>
+          <option value="sources">Sources &amp; Jobs</option>
+          <option value="monitoring">Monitoring &amp; History</option>
+          <option value="controls">Bot Controls</option>
+        </select>
+      )}
+      <div className={tab === 'review' ? 'hidden sm:block' : ''}>
       <Tabs<SubTab>
         value={tab}
-        onChange={setTab}
+        onChange={switchTab}
         items={[
           { id: 'overview', label: 'Overview & Coverage' },
           {
@@ -519,6 +412,7 @@ export default function DiscoveryIntelligence() {
           { id: 'controls', label: 'Bot Controls' },
         ]}
       />
+      </div>
 
       {/* =================================================================== */}
       {/* TAB 1: OVERVIEW & NATIONAL COVERAGE                                 */}
@@ -747,404 +641,7 @@ export default function DiscoveryIntelligence() {
       {/* TAB 2: REVIEW QUEUE                                                 */}
       {/* =================================================================== */}
       {tab === 'review' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(['pending', 'in_review', 'approved', 'merged', 'rejected', 'all'] as const).map(
-                (st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => setReviewStatusFilter(st)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
-                      reviewStatusFilter === st
-                        ? 'bg-emerald-600 text-white border-emerald-600'
-                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {formatStatusLabel(st)}
-                  </button>
-                ),
-              )}
-            </div>
-            <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              {reviewQueue.data.length} task{reviewQueue.data.length === 1 ? '' : 's'}
-            </span>
-          </div>
-
-          {reviewStatusFilter === 'pending' && (
-            <Card className="p-4 flex flex-wrap gap-3 items-center justify-between">
-              <div className="flex-1 min-w-[180px] space-y-1">
-                <h3 className="font-bold text-sm">Branch and duplicate checks</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  After each national scan, the bot publishes eligible branches separately and merges clear duplicates into one live listing. Uncertain matches stay here for review.
-                </p>
-              </div>
-              <Btn icon={<GitBranch size={14} />} onClick={resolveMatches} loading={busyId === 'resolve-matches'}
-                disabled={!!busyId || !activeSettings.autoPublishEnabled || activeSettings.globalPaused || activeSettings.discoveryPaused}>
-                Resolve clear matches
-              </Btn>
-            </Card>
-          )}
-          {reviewQueue.error && <ErrorNote>{reviewQueue.error}</ErrorNote>}
-
-          {reviewQueue.loading ? (
-            <Spinner label="Loading bot review queue…" />
-          ) : reviewQueue.data.length === 0 ? (
-            <Card>
-              <EmptyState
-                icon={<ShieldCheck size={22} />}
-                title="No candidates in this review queue"
-                hint="Bot-discovered candidates requiring human verification, duplicate arbitration, relocation confirmation, or closure review appear here with full evidence trails."
-              />
-            </Card>
-          ) : (
-            <div className="space-y-4">
-              {reviewQueue.data.map((item) => {
-                const cand = item.candidate;
-                const isEditing = editingReviewId === item.id;
-                const pct = Math.round(item.confidenceScore * 1000) / 10;
-                return (
-                  <Card key={item.id} className="p-4 sm:p-5 space-y-4">
-                    {/* Top row */}
-                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold uppercase tracking-wider">
-                          <span className={statusTextClass(item.reviewStatus)}>
-                            {formatStatusLabel(item.reviewStatus)}
-                          </span>
-                          <span className="text-slate-300 dark:text-slate-700">·</span>
-                          <span className="text-slate-600 dark:text-slate-300">
-                            Reason: {formatStatusLabel(item.reviewReason)}
-                          </span>
-                          <span className="text-slate-300 dark:text-slate-700">·</span>
-                          <span className="text-slate-500 dark:text-slate-400">
-                            Suggested: {formatStatusLabel(item.suggestedAction)}
-                          </span>
-                        </div>
-                        <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                          {cand?.name || item.business?.name || `Task ${item.id}`}
-                        </h3>
-                        {item.business && (
-                          <p className="text-xs break-words">
-                            {[item.business.lga, item.business.state, item.business.phone, item.business.website].filter(Boolean).join(' · ')}
-                          </p>
-                        )}
-                        {item.signalDetail && <p className="text-sm break-words">{item.signalDetail}</p>}
-                        {cand && (
-                          <p className="text-xs text-slate-500 dark:text-slate-400">
-                            {cand.category || 'Uncategorized'} · {cand.lga ? `${cand.lga}, ` : ''}
-                            {cand.state || 'Nigeria'} · Tier:{' '}
-                            <span className="font-semibold text-slate-700 dark:text-slate-300">
-                              {formatStatusLabel(cand.verificationTier)}
-                            </span>{' '}
-                            · {cand.corroboratingSourceCount} source
-                            {cand.corroboratingSourceCount === 1 ? '' : 's'}
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="text-right shrink-0">
-                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                          Confidence
-                        </p>
-                        <p className="text-lg font-black tabular-nums text-slate-900 dark:text-white">
-                          {pct}%
-                        </p>
-                        <div className="w-24 h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 mt-1 overflow-hidden">
-                          <div
-                            className={`h-full ${
-                              item.confidenceScore >= settings.autoPublishMinConfidence
-                                ? 'bg-emerald-600'
-                                : item.confidenceScore >= settings.reviewMinConfidence
-                                  ? 'bg-amber-500'
-                                  : 'bg-rose-500'
-                            }`}
-                            style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Candidate details or inline edit form */}
-                    {cand && !isEditing && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-                        <div>
-                          <span className="text-slate-400 block">Address</span>
-                          <span className="font-semibold text-slate-800 dark:text-slate-200">
-                            {cand.address || 'Not provided'}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-slate-400 block">Phone</span>
-                          <span className="font-semibold tabular-nums text-slate-800 dark:text-slate-200">
-                            {cand.phone || 'Not published'}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-slate-400 block">Website / Email</span>
-                          <span className="font-semibold text-slate-800 dark:text-slate-200 break-all">
-                            {cand.website || cand.email || 'Not published'}
-                          </span>
-                        </div>
-                      </div>
-                    )}
-
-                    {cand && isEditing && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-                        <Field label="Business Name">
-                          <input
-                            className={inputCls}
-                            value={editDraft.name}
-                            onChange={(e) => setEditDraft({ ...editDraft, name: e.target.value })}
-                          />
-                        </Field>
-                        <Field label="Category">
-                          <input
-                            className={inputCls}
-                            value={editDraft.category}
-                            onChange={(e) =>
-                              setEditDraft({ ...editDraft, category: e.target.value })
-                            }
-                          />
-                        </Field>
-                        <Field label="State">
-                          <input
-                            className={inputCls}
-                            value={editDraft.state}
-                            onChange={(e) => setEditDraft({ ...editDraft, state: e.target.value })}
-                          />
-                        </Field>
-                        <Field label="LGA">
-                          <input
-                            className={inputCls}
-                            value={editDraft.lga}
-                            onChange={(e) => setEditDraft({ ...editDraft, lga: e.target.value })}
-                          />
-                        </Field>
-                        <Field label="Address">
-                          <input
-                            className={inputCls}
-                            value={editDraft.address}
-                            onChange={(e) =>
-                              setEditDraft({ ...editDraft, address: e.target.value })
-                            }
-                          />
-                        </Field>
-                        <Field label="Phone">
-                          <input
-                            className={inputCls}
-                            value={editDraft.phone}
-                            onChange={(e) => setEditDraft({ ...editDraft, phone: e.target.value })}
-                          />
-                        </Field>
-                        <Field label="Website">
-                          <input
-                            className={inputCls}
-                            value={editDraft.website}
-                            onChange={(e) =>
-                              setEditDraft({ ...editDraft, website: e.target.value })
-                            }
-                          />
-                        </Field>
-                        <Field label="Email">
-                          <input
-                            className={inputCls}
-                            value={editDraft.email}
-                            onChange={(e) => setEditDraft({ ...editDraft, email: e.target.value })}
-                          />
-                        </Field>
-                        <div className="sm:col-span-2 flex justify-end gap-2">
-                          <Btn size="xs" variant="ghost" onClick={() => setEditingReviewId(null)}>
-                            Cancel edit
-                          </Btn>
-                          <Btn
-                            size="xs"
-                            variant="primary"
-                            loading={busyId === item.id}
-                            onClick={() => handleReviewDecision(item, 'edit_candidate')}
-                          >
-                            Save field edits
-                          </Btn>
-                        </div>
-                      </div>
-                    )}
-
-                    {item.adminNote && <p className="text-xs break-words">{item.adminNote}</p>}
-                    {/* Duplicate Comparison */}
-                    {item.duplicateCandidates.length > 0 && (
-                      <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs space-y-1.5">
-                        <p className="font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
-                          <GitBranch size={13} /> Duplicate / Branch Comparison
-                        </p>
-                        {item.duplicateCandidates.map((dup, idx) => (
-                          <div
-                            key={idx}
-                            className="flex flex-wrap items-center justify-between gap-2 text-slate-700 dark:text-slate-300"
-                          >
-                            <span>
-                              <strong>{dup.targetName || dup.candidateId}</strong> (
-                              {formatStatusLabel(dup.classification || 'possible_duplicate')})
-                            </span>
-                            <span className="tabular-nums font-semibold">
-                              {dup.distanceMeters != null && `${dup.distanceMeters} m apart · `}
-                              Match score {Math.round((dup.score ?? 0) * 100)}%
-                            </span>
-                            {dup.candidateId && dup.classification !== 'distinct_branch' &&
-                              item.reviewReason === 'possible_duplicate' && ['pending', 'in_review'].includes(item.reviewStatus) &&
-                              dup.published !== false && (
-                              <div className="flex flex-wrap gap-2 items-center">
-                                <a className="underline" href={`/business/${encodeURIComponent(dup.candidateId)}`}
-                                  target="_blank" rel="noopener noreferrer">View match</a>
-                                <Btn size="xs" disabled={!!busyId || isEditing}
-                                  onClick={() => handleReviewDecision(item, 'merge_duplicate', dup)}>Merge into this listing</Btn>
-                              </div>
-                            )}
-                            {dup.reason && <p className="w-full text-slate-500">{dup.reason}</p>}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Evidence Trail */}
-                    {item.evidence.length > 0 && (
-                      <div className="space-y-1.5">
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                          Traceable Evidence ({item.evidence.length})
-                        </p>
-                        <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden text-xs">
-                          {item.evidence.slice(0, 6).map((ev) => (
-                            <div
-                              key={ev.id}
-                              className="px-3 py-2 bg-slate-50/50 dark:bg-slate-800/30 flex flex-wrap items-center justify-between gap-2"
-                            >
-                              <div className="min-w-0">
-                                <span className="font-bold text-slate-800 dark:text-slate-200">
-                                  {ev.source_id}
-                                </span>{' '}
-                                <span className="text-slate-500">
-                                  ({formatStatusLabel(ev.evidence_type)}
-                                  {ev.field_name ? ` · ${ev.field_name}` : ''})
-                                </span>
-                                {ev.evidence_value && (
-                                  <span className="text-slate-600 dark:text-slate-300 ml-2 break-all">
-                                    {ev.evidence_value}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-2 shrink-0 text-[11px] text-slate-400">
-                                <span className="tabular-nums">
-                                  {Math.round(ev.confidence * 100)}%
-                                </span>
-                                {ev.source_url && (
-                                  <a
-                                    href={ev.source_url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-0.5"
-                                  >
-                                    Source <ExternalLink size={10} />
-                                  </a>
-                                )}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Action buttons */}
-                    {(['pending', 'in_review'].includes(item.reviewStatus) || cand?.lifecycleStatus === 'archived') && <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                      {item.businessId || item.reviewReason === 'manual_escalation' ? (
-                        <>
-                          <Btn size="xs" variant="outline" loading={busyId === item.id}
-                            onClick={() => handleReviewDecision(item, 'request_verification')}>
-                            Move to review
-                          </Btn>
-                          <Btn size="xs" variant="ghost" loading={busyId === item.id}
-                            onClick={() => handleReviewDecision(item, 'dismiss_alert')}>
-                            Dismiss alert
-                          </Btn>
-                        </>
-                      ) : (
-                        <>
-                      <Btn
-                        size="xs"
-                        variant="primary"
-                        loading={busyId === item.id}
-                        icon={<CheckCircle2 size={13} />}
-                        onClick={() => handleReviewDecision(item, 'approve_publish')}
-                      >
-                        Approve & Publish
-                      </Btn>
-                      <Btn
-                        size="xs"
-                        variant="outline"
-                        loading={busyId === item.id}
-                        icon={<GitBranch size={13} />}
-                        onClick={() => handleReviewDecision(item, 'keep_separate_branch')}
-                      >
-                        Keep Separate Branch
-                      </Btn>
-                      {cand && !isEditing && (
-                        <Btn size="xs" variant="outline" onClick={() => startEditCandidate(item)}>
-                          Edit Fields
-                        </Btn>
-                      )}
-                      <Btn
-                        size="xs"
-                        variant="outline"
-                        loading={busyId === item.id}
-                        onClick={() => handleReviewDecision(item, 'request_verification')}
-                      >
-                        Request Verification
-                      </Btn>
-                      <Btn
-                        size="xs"
-                        variant="outline"
-                        loading={busyId === item.id}
-                        onClick={() => handleReviewDecision(item, 'confirm_relocation')}
-                      >
-                        Confirm Relocation
-                      </Btn>
-                      <Btn
-                        size="xs"
-                        variant="danger"
-                        loading={busyId === item.id}
-                        icon={<Archive size={13} />}
-                        onClick={() => handleReviewDecision(item, 'confirm_closure')}
-                      >
-                        Confirm Closure
-                      </Btn>
-                      <Btn
-                        size="xs"
-                        variant="ghost"
-                        loading={busyId === item.id}
-                        icon={<XCircle size={13} />}
-                        onClick={() => handleReviewDecision(item, 'reject')}
-                      >
-                        Reject
-                      </Btn>
-                      {cand?.lifecycleStatus === 'archived' && (
-                        <Btn
-                          size="xs"
-                          variant="amber"
-                          loading={busyId === item.id}
-                          icon={<RotateCcw size={13} />}
-                          onClick={() => handleReviewDecision(item, 'restore_archived')}
-                        >
-                          Restore Archived
-                        </Btn>
-                      )}
-                        </>
-                      )}
-                    </div>}
-                  </Card>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        <ReviewQueue refresh={reviewRefresh} settings={settings} dryRun={automation?.dryRun} />
       )}
 
       {/* =================================================================== */}

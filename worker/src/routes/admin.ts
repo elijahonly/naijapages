@@ -49,7 +49,7 @@ import {
   listAdminBotHistory,
   listAdminDiscoveryJobs,
   listAdminMonitoringRecords,
-  listAdminReviewQueue,
+  getAdminReviewPage,
   recoverAdminDiscoveryJobs,
   retryAdminDiscoveryJob,
   runManualAdminDiscoveryJob,
@@ -501,8 +501,10 @@ adminRoutes.get('/discovery/review-queue', async (c) => {
   try {
     const status = c.req.query('status') || 'pending';
     const limit = parseNumberParam(c.req.query('limit'));
-    const items = await listAdminReviewQueue(c.env.DB, { status, limit });
-    return jsonOk(c, { items });
+    return jsonOk(c, await getAdminReviewPage(c.env.DB, {
+      status, limit, group: c.req.query('group'), search: c.req.query('search'),
+      offset: parseNumberParam(c.req.query('offset')),
+    }));
   } catch (err) {
     return handleRouteError(c, err);
   }

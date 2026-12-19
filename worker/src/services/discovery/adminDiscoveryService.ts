@@ -7,6 +7,7 @@
  * - Safe controlled publishing, duplicate merging, branch separation, relocation updates,
  *   closure confirmation, and archive restoration without destroying historical evidence.
  */
+import { loadReviewDetails, reviewListing, reviewMatches } from './reviewComparisons';
 import { cleanEmail, cleanPhone, cleanText, safeHttpUrl, ValidationError } from '../../lib/validation';
 import type { AuthSessionUser, Bindings, DiscoveryQueueBinding } from '../../types';
 import {
@@ -295,117 +296,90 @@ export async function getAdminDiscoveryOverview(db: D1Database, env?: Bindings) 
   };
 }
 
-export async function listAdminReviewQueue(
-  db: D1Database,
-  options: { status?: string; limit?: number } = {},
-) {
-  const limit = Math.min(100, Math.max(1, options.limit ?? 50));
+interface ReviewOptions {
+  status?: string;
+  limit?: number;
+  offset?: number;
+  group?: string;
+  search?: string;
+}
+
+export async function listAdminReviewQueue(db: D1Database, options: ReviewOptions = {}) {
+  return (await getAdminReviewPage(db, options)).items;
+}
+
+export async function getAdminReviewPage(db: D1Database, options: ReviewOptions = {}) {
+  const limit = Math.min(100, Math.max(1, Math.floor(options.limit ?? 50)));
   const status = options.status ?? 'pending';
-
-  const queueRes = await db
-    .prepare(
-      `SELECT q.*,
-              b.name AS business_name, b.state AS business_state, b.lga AS business_lga,
-              b.website AS business_website, b.phone AS business_phone,
-              json_extract(q.evidence_refs_json, '$[0].detail') AS signal_detail,
-              d.name AS candidate_name,
-              d.category AS candidate_category,
-              d.state AS candidate_state,
-              d.lga AS candidate_lga,
-              d.address AS candidate_address,
-              d.phone AS candidate_phone,
-              d.website AS candidate_website,
-              d.email AS candidate_email,
-              d.opening_hours AS candidate_opening_hours,
-              d.source_id AS candidate_source_id,
-              d.source_url AS candidate_source_url,
-              d.verification_tier AS candidate_verification_tier,
-              d.verification_notes AS candidate_verification_notes,
-              d.lifecycle_status AS candidate_lifecycle_status,
-              d.corroborating_source_count AS candidate_source_count,
-              d.attribution_text AS candidate_attribution
-       FROM bot_review_queue q
-       LEFT JOIN discovered_businesses d ON d.id = q.discovered_business_id
-       LEFT JOIN businesses b ON b.id = q.business_id
-       WHERE (? = 'all' OR q.review_status = ?)
-       ORDER BY q.created_at DESC
-       LIMIT ?`,
-    )
-    .bind(status, status, limit)
-    .all<Record<string, unknown>>();
-
-  const items = [];
-  for (const row of queueRes.results ?? []) {
+  const search = options.search?.trim().slice(0,100).toLowerCase();
+  const params: string[] = [];
+  const terms: string[] = [];
+  if (status !== 'all') {
+    terms.push('q.review_status = ?');
+    params.push(status);
+  }
+  if (search) {
+    terms.push(`instr(lower(coalesce(d.name,b.name,'') || ' ' || coalesce(d.state,b.state,'') || ' ' ||
+      coalesce(d.lga,b.lga,'') || ' ' || coalesce(d.address,b.address,'')),?)>0`);
+    params.push(search);
+  }
+  const joins = ` LEFT JOIN discovered_businesses d ON d.id=q.discovered_business_id
+    LEFT JOIN businesses b ON b.id=q.business_id`;
+  const where = terms.length ? ' WHERE ' + terms.join(' AND ') : '';
+  const counts = await db.prepare(`SELECT count(*) AS total,
+      count(CASE WHEN q.review_reason='possible_duplicate' THEN 1 END) AS duplicates
+    FROM bot_review_queue q${search ? joins : ''}${where}`).bind(...params)
+    .first<{total:number; duplicates:number}>();
+  const total = counts?.total ?? 0;
+  const duplicates = counts?.duplicates ?? 0;
+  const filtered = options.group === 'duplicates' ? duplicates : options.group === 'other' ? total - duplicates : total;
+  const offset = Math.min(Math.max(0, Math.floor(options.offset ?? 0)),Math.max(0, Math.ceil(filtered/limit)-1)*limit);
+  if (options.group === 'duplicates') terms.push("q.review_reason='possible_duplicate'");
+  if (options.group === 'other') terms.push("q.review_reason!='possible_duplicate'");
+  const { results } = await db.prepare(`SELECT q.*,
+      CASE WHEN json_valid(q.evidence_refs_json) THEN json_extract(q.evidence_refs_json,'$[0].detail') END AS signal_detail,
+      coalesce(d.id,b.id) AS listing_id,coalesce(d.name,b.name) AS name,coalesce(d.category,b.category) AS category,
+      coalesce(d.address,b.address) AS address,coalesce(d.state,b.state) AS state,coalesce(d.lga,b.lga) AS lga,
+      coalesce(d.phone,b.phone) AS phone,coalesce(d.secondary_phone,b.secondary_phone) AS secondary_phone,
+      coalesce(d.website,b.website) AS website,coalesce(d.email,b.email) AS email,
+      coalesce(d.opening_hours,b.opening_hours) AS opening_hours,b.google_map_url,
+      d.subcategory,d.city,d.latitude,d.longitude,d.source_id,d.source_url,d.attribution_text,
+      d.verification_tier,d.verification_notes,d.lifecycle_status,d.corroborating_source_count,
+      CASE WHEN json_valid(d.raw_source_data_json) THEN json_extract(d.raw_source_data_json,'$.tags.branch') END AS branch
+    FROM bot_review_queue q${joins}${terms.length ? ' WHERE '+terms.join(' AND ') : ''}
+    ORDER BY ${status === 'pending' ? "(q.review_reason='possible_duplicate') DESC," : ''} q.created_at DESC,q.id
+    LIMIT ? OFFSET ?`).bind(...params,limit,offset).all<Record<string, unknown>>();
+  const ids = results.flatMap(r => r.discovered_business_id ? [String(r.discovered_business_id)] : []);
+  const details = await loadReviewDetails(db,ids);
+  const items = results.map(row => {
     const discId = row.discovered_business_id ? String(row.discovered_business_id) : null;
-    let evidence: Array<Record<string, unknown>> = [];
-    if (discId) {
-      const evRes = await db
-        .prepare(
-          `SELECT id, source_id, evidence_type, field_name, evidence_value, source_url,
-                  confidence, attribution_text, licence_reference, notes, collected_at
-           FROM business_evidence
-           WHERE discovered_business_id = ?
-           ORDER BY collected_at DESC
-           LIMIT 25`,
-        )
-        .bind(discId)
-        .all<Record<string, unknown>>();
-      evidence = evRes.results ?? [];
-    }
-
-    let duplicateCandidates: unknown[] = [];
-    try {
-      duplicateCandidates = JSON.parse(String(row.duplicate_candidates_json ?? '[]'));
-    } catch {
-      duplicateCandidates = [];
-    }
-
-    items.push({
-      id: String(row.id),
-      discoveredBusinessId: discId,
+    const listing = reviewListing({ ...row, id: row.listing_id });
+    return {
+      id: String(row.id), discoveredBusinessId: discId,
       businessId: row.business_id ? String(row.business_id) : null,
       reviewReason: String(row.review_reason),
       signalDetail: row.signal_detail ? String(row.signal_detail) : null,
-      business: row.business_id ? {
-        name: String(row.business_name), state: String(row.business_state), lga: String(row.business_lga),
-        website: row.business_website ? String(row.business_website) : null,
-        phone: row.business_phone ? String(row.business_phone) : null,
-      } : null,
+      business: row.business_id && !discId ? listing : null,
       confidenceScore: Number(row.confidence_score ?? 0),
       suggestedAction: String(row.suggested_action),
       reviewStatus: String(row.review_status),
       adminDecision: row.admin_decision ? String(row.admin_decision) : null,
       adminNote: row.admin_note ? String(row.admin_note) : null,
       createdAt: Number(row.created_at),
-      candidate: discId
-        ? {
-            id: discId,
-            name: String(row.candidate_name ?? ''),
-            category: row.candidate_category ? String(row.candidate_category) : null,
-            state: row.candidate_state ? String(row.candidate_state) : null,
-            lga: row.candidate_lga ? String(row.candidate_lga) : null,
-            address: row.candidate_address ? String(row.candidate_address) : null,
-            phone: row.candidate_phone ? String(row.candidate_phone) : null,
-            website: row.candidate_website ? String(row.candidate_website) : null,
-            email: row.candidate_email ? String(row.candidate_email) : null,
-            openingHours: row.candidate_opening_hours ? String(row.candidate_opening_hours) : null,
-            sourceId: row.candidate_source_id ? String(row.candidate_source_id) : null,
-            sourceUrl: row.candidate_source_url ? String(row.candidate_source_url) : null,
-            verificationTier: String(row.candidate_verification_tier ?? 'discovered'),
-            verificationNotes: row.candidate_verification_notes
-              ? String(row.candidate_verification_notes)
-              : null,
-            lifecycleStatus: String(row.candidate_lifecycle_status ?? 'discovered'),
-            corroboratingSourceCount: Number(row.candidate_source_count ?? 1),
-            attributionText: row.candidate_attribution ? String(row.candidate_attribution) : null,
-          }
-        : null,
-      duplicateCandidates,
-      evidence,
-    });
-  }
-
-  return items;
+      candidate: discId ? {
+        ...listing,
+        verificationTier: String(row.verification_tier ?? 'discovered'),
+        verificationNotes: row.verification_notes ? String(row.verification_notes) : null,
+        lifecycleStatus: String(row.lifecycle_status ?? 'discovered'),
+        corroboratingSourceCount: Number(row.corroborating_source_count ?? 1),
+        attributionText: row.attribution_text ? String(row.attribution_text) : null,
+      } : null,
+      duplicateCandidates: discId
+        ? reviewMatches(listing,details.matches.get(discId) ?? [],row.duplicate_candidates_json) : [],
+      evidence: discId ? details.evidence.get(discId) ?? [] : [],
+    };
+  });
+  return { items, total, duplicates, offset };
 }
 
 export type AdminReviewAction =

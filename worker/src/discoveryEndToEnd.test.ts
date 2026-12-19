@@ -30,6 +30,7 @@ import {
   evaluateCandidateAuthenticity,
   executeMonitoringCheck,
   getAdminDiscoveryOverview,
+  getAdminReviewPage,
   handleDiscoveryQueueBatch,
   handleDiscoveryScheduled,
   ingestDiscoveredCandidates,
@@ -1882,5 +1883,64 @@ test('duplicate arbitration skips manual reviews, paused publishing, revoked sou
     await decideAdminReviewQueueItem(DB,ADMIN_ACTOR,task.id,{action:'merge_duplicate',targetId:initial.id});
     assert.equal(await DB.prepare("SELECT resolution_status FROM business_identity_links WHERE id='extra'").first('resolution_status'),'open');
     assert.equal((await getBusinessById(DB,duplicate.id))?.id,initial.id);
+  } finally { await ctx.dispose(); }
+});
+
+test('review page loads current comparisons, guards merge targets and filters across pages', async () => {
+  const ctx = await setupE2ED1();
+  const { DB } = ctx.env;
+  const now = Date.UTC(2026,11,18,21);
+  try {
+    await ensureDefaultDiscoverySources(DB, now);
+    await DB.prepare("UPDATE discovery_sources SET permission_status='approved',enabled=1 WHERE id='openstreetmap_overpass'").run();
+    await updateDiscoveryBotSettings(DB, { autoPublishEnabled:true, autoPublishMinConfidence:0.4, autoPublishMinSources:1 }, ADMIN_ACTOR.email, now);
+    const page = await osmSourceAdapter.discover({ bbox:nationalGrid[0],state:'Abia',maxResults:4 },ctx.env,{
+      now,skipCache:true,fetchImpl:async()=>makeOverpassResponse([
+        {type:'node',id:101,lat:5.525,lon:7.45,tags:{name:'North House',tourism:'guest_house'}},
+        {type:'node',id:102,lat:5.5251,lon:7.45,tags:{name:'North House',amenity:'restaurant'}},
+        {type:'node',id:103,lat:5.535,lon:7.46,tags:{name:'South House',tourism:'guest_house'}},
+        {type:'node',id:104,lat:5.5351,lon:7.46,tags:{name:'South House',amenity:'restaurant'}},
+      ]),
+    });
+    await ingestDiscoveredCandidates(DB,{attribution:OSM_ATTRIBUTION,candidates:page.candidates,retrievedAt:now});
+    const [target,candidate] = (await DB.prepare('SELECT id FROM discovered_businesses ORDER BY source_record_id').all<{id:string}>()).results;
+    await DB.prepare("UPDATE discovered_businesses SET name='North House Lodge',address='25 West Road',phone='08031111111' WHERE id=?").bind(target.id).run();
+    await DB.prepare("UPDATE bot_review_queue SET duplicate_candidates_json='[]' WHERE discovered_business_id=?").bind(candidate.id).run();
+    const options = {group:'duplicates',search:'north',limit:1};
+    const queue = await getAdminReviewPage(DB,options);
+    assert.equal(queue.items.length,1);
+    const task = queue.items[0];
+    assert.equal(task.candidate?.subcategory,'amenity:restaurant');
+    assert.ok(task.evidence.length);
+    const match = task.duplicateCandidates.find(m=>m.candidateId===target.id);
+    assert.ok(match && match.canMerge && match.listing);
+    assert.equal(match.listing.name,'North House Lodge');
+    assert.equal(match.listing.address,'25 West Road');
+    assert.equal(match.listing.phone,'08031111111');
+    assert.equal(match.listing.subcategory,'tourism:guest_house');
+    assert.ok('distanceMeters' in match && match.distanceMeters === 11);
+    assert.equal('raw_source_data_json' in match.listing,false);
+    const first = await getAdminReviewPage(DB,{status:'all',limit:1});
+    const second = await getAdminReviewPage(DB,{status:'all',limit:1,offset:1});
+    assert.equal(first.duplicates,2);
+    assert.notEqual(first.items[0].id,second.items[0].id);
+    assert.equal((await getAdminReviewPage(DB,{group:'other'})).items.length,0);
+    await DB.prepare("UPDATE discovered_businesses SET lifecycle_status='archived' WHERE id=?").bind(target.id).run();
+    await DB.prepare("INSERT INTO user (id,email,created_at,updated_at) VALUES ('owner','review@example.ng',0,0)").run();
+    await DB.prepare(`INSERT INTO businesses
+      (id,owner_id,name,category,state,lga,address,phone,google_map_url,status,created_at,updated_at)
+      VALUES ('member','owner','North House','Food','Abia','Umuahia North','12 West Road','08033333333','','approved',0,0)`).run();
+    await DB.prepare(`INSERT INTO business_identity_links
+      (id,canonical_group_id,discovered_business_id,matched_business_id,decision,created_at,updated_at)
+      VALUES ('link','group',?,'member','possible_duplicate',0,0)`).bind(candidate.id).run();
+    const updated = (await getAdminReviewPage(DB,options)).items[0].duplicateCandidates;
+    assert.equal(updated[0].candidateId,'member');
+    assert.equal(updated[0].listing?.address,'12 West Road');
+    assert.equal(updated[0].listing?.coordinates,null);
+    assert.equal(updated[0].canMerge,true);
+    assert.equal(updated.find(m=>m.candidateId===target.id)?.canMerge,false);
+    await DB.prepare("UPDATE business_identity_links SET resolution_status='confirmed_distinct_branch' WHERE id='link'").run();
+    const separate = (await getAdminReviewPage(DB,options)).items[0].duplicateCandidates;
+    assert.equal(separate.some(m=>m.canMerge),false);
   } finally { await ctx.dispose(); }
 });
