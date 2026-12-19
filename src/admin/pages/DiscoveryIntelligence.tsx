@@ -12,6 +12,7 @@ import {
   Sliders,
 } from 'lucide-react';
 import ReviewQueue from './ReviewQueue';
+import BusinessFilter from './BusinessFilter';
 import { friendlyError } from '../../lib/errors';
 import {
   actOnMonitoringRecord,
@@ -131,11 +132,12 @@ function formatStatusLabel(value: string): string {
 export default function DiscoveryIntelligence() {
   const toast = useToast();
 
-  const [tab, setTab] = useState<SubTab>(() => window.location.hash.endsWith('/intelligence/review') ? 'review' : 'overview');
+  const [tab, setTab] = useState<SubTab>(() => window.location.hash.endsWith('/intelligence/review') ? 'review'
+    : window.location.hash.endsWith('/intelligence/controls') ? 'controls' : 'overview');
   const [reviewRefresh, setReviewRefresh] = useState(0);
   const switchTab = (next: SubTab) => {
     setTab(next);
-    const hash = next === 'review' ? '#/admin/intelligence/review' : '#/admin/intelligence';
+    const hash = '#/admin/intelligence' + (next === 'review' || next === 'controls' ? '/' + next : '');
     window.history.replaceState(window.history.state, '', hash);
   };
   const [stateSearch, setStateSearch] = useState('');
@@ -1111,6 +1113,7 @@ export default function DiscoveryIntelligence() {
       {/* =================================================================== */}
       {tab === 'controls' && (
         <Card className="p-5 sm:p-6">
+          <BusinessFilter paused={Boolean(automation?.dryRun || settings.globalPaused || settings.discoveryPaused)} onSaved={reloadAll}/>
           <form onSubmit={handleSaveSettings} className="space-y-6">
             <div>
               <h2 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">

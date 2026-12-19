@@ -1,8 +1,10 @@
 import { haversineDistanceMeters } from './deduplication';
 import { normalizeNigerianPhone, extractCanonicalDomain } from './normalization';
 import { isWithinNigeriaBounds } from '../../lib/discoveryValidation';
+import { nonBusinessReason, savedTags } from './businessEligibility';
 
 interface Place {
+  raw_source_data_json?: string | null;
   name: string;
   category: string;
   subcategory?: string | null;
@@ -31,6 +33,8 @@ const osm = 'openstreetmap_overpass';
 // Publication confidence measures listing quality. It never proves two listings
 // are the same outlet. Preserve branch numbers, units and department names.
 export function decideIdentity(a: Place, b: Place): Decision | null {
+  if (nonBusinessReason(a, savedTags(a.raw_source_data_json)) ||
+      nonBusinessReason(b, savedTags(b.raw_source_data_json))) return null;
   if (!key(a.name) || key(a.name) !== key(b.name) || !key(a.category) ||
       key(a.category) !== key(b.category) || !key(a.state) || !key(b.state) ||
       differs(a.subcategory, b.subcategory)) return null;
@@ -167,9 +171,10 @@ async function applyDecision(db: D1Database, row: Pair, decision: Decision, now:
 export async function resolvePendingIdentities(db: D1Database, now = Date.now()) {
   const rows = await db.prepare(`SELECT d.id,d.name,d.category,d.subcategory,d.state,d.lga,d.city,
     d.address,d.phone,d.secondary_phone,d.website,d.email,d.latitude,d.longitude,d.source_id,d.source_record_type,
-    d.updated_at,q.id AS queue_id,q.updated_at AS queue_version,l.id AS link_id,l.updated_at AS link_version,
+    d.raw_source_data_json,d.updated_at,q.id AS queue_id,q.updated_at AS queue_version,l.id AS link_id,l.updated_at AS link_version,
     cfg.monitoring_default_days,coalesce(t.id,b.id) AS target_id,coalesce(t.updated_at,b.updated_at) AS target_version,
     json_object('name',coalesce(t.name,b.name),'category',coalesce(t.category,b.category),'subcategory',t.subcategory,
+      'raw_source_data_json',t.raw_source_data_json,
       'state',coalesce(t.state,b.state),'lga',coalesce(t.lga,b.lga),'city',t.city,'address',coalesce(t.address,b.address),
       'phone',coalesce(t.phone,b.phone),'secondary_phone',coalesce(t.secondary_phone,b.secondary_phone),
       'website',coalesce(t.website,b.website),'email',coalesce(t.email,b.email),

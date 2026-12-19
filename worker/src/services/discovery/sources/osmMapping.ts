@@ -18,6 +18,7 @@ import {
 } from '../../../lib/discoveryValidation';
 import { cleanEmail, cleanPhone, cleanText, ValidationError } from '../../../lib/validation';
 import { nigeriaStateAt } from '../nationalScan';
+import { nonBusinessReason } from '../businessEligibility';
 import { DiscoveryJobError } from '../errors';
 import type {
   BoundingBox,
@@ -478,6 +479,11 @@ function cleanTagString(tags: Record<string, unknown>, key: string, maxLen = 200
  * service provider, institution, or public-facing establishment.
  */
 export function classifyOsmBusinessTags(tags: Record<string, unknown>): OsmClassification | null {
+  const name = cleanTagString(tags, 'name') ?? cleanTagString(tags, 'name:en') ?? '';
+  return nonBusinessReason({ name }, tags) ? null : classifyActivity(tags);
+}
+
+function classifyActivity(tags: Record<string, unknown>): OsmClassification | null {
   const shop = cleanTagString(tags, 'shop', 60)?.toLowerCase();
   if (shop && shop !== 'no' && shop !== 'vacant' && shop !== 'empty') {
     return {
@@ -756,10 +762,13 @@ export function normalizeOsmElement(
   }
 
   // Classify business tags (reject residential / non-business objects).
-  const classification = classifyOsmBusinessTags(tags);
+  const classification = classifyActivity(tags);
   if (!classification) {
     return { ok: false, reason: 'non_business_feature' };
   }
+
+  const exclusion = nonBusinessReason({ name, subcategory: classification.subcategory }, tags);
+  if (exclusion) return { ok: false, reason: exclusion };
 
   if (
     context.categoryFilter &&

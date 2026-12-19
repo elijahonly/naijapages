@@ -17,7 +17,11 @@ def named(processor):
 
 
 def tags(obj):
-    return {k: obj.tags[k] for k in (*keys, "name", "addr:country") if k in obj.tags}
+    # These extra signals are used only while filtering, never stored in the snapshot.
+    signals = ("name", "addr:country", "addr:street", "addr:housenumber", "addr:full",
+               "highway", "junction", "route", "type", "access", "landuse", "building:use",
+               "residential", "boundary", "disused", "abandoned", "demolished", "place", "natural")
+    return {k: obj.tags[k] for k in (*keys, *signals) if k in obj.tags}
 
 
 def emit(kind, osm_id, bounds, attributes):

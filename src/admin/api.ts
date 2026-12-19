@@ -787,6 +787,21 @@ export const fetchDiscoveryReviewQueue = (status: string, group: string, search:
   return apiFetch<ReviewPage>(`/api/v1/admin/discovery/review-queue?${params}`);
 };
 
+export interface FilterMatch {
+  id: string; version: number; name: string; state: string | null; subcategory: string | null;
+  live: boolean; reason: string; label: string;
+}
+
+export const previewNonBusinesses = (after: number) =>
+  apiFetch<{ checked: number; next: number | null; items: FilterMatch[] }>(
+    '/api/v1/admin/discovery/non-businesses?after=' + after,
+  );
+
+export const hideNonBusinesses = (items: FilterMatch[]) =>
+  apiFetch<{ hidden: number }>('/api/v1/admin/discovery/non-businesses', {
+    method:'POST', body:{ selected: items.map(({ id, version }) => ({ id, version })) },
+  });
+
 export const resolveDiscoveryMatches = async () => {
   const result = await apiFetch<{ checked: number; merged: number; branches: number }>(
     '/api/v1/admin/discovery/review-queue/resolve-matches', { method: 'POST', body: {} },
