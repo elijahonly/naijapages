@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowUpRight, Check, CircleHelp, MapPin, MoveHorizontal, Split } from 'lucide-react';
 import type { ReviewListing } from '../api';
+import { ComparisonMap, PinKey } from './ComparisonMap';
 import { changedWords, comparisonRows, distanceLabel, linkUrl, mapLink, matchSummary, type Match } from './reviewFields';
 
 const dim = 'text-slate-500 dark:text-slate-400';
@@ -58,50 +59,53 @@ export function ListingComparison({ candidate, match }: { candidate: ReviewListi
   return <div className="space-y-3">
     <div className="flex flex-wrap gap-2 items-center justify-between">
       <p className="text-sm font-semibold">{summary}</p>
-      <span className={'inline-flex items-center gap-1.5 text-xs font-semibold ' + dim}>
+      <span title="Straight-line distance between saved coordinates" className="inline-flex items-center gap-1.5 rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-1 text-xs font-bold tabular-nums">
         <MoveHorizontal size={15} aria-hidden />{distanceLabel(match.distanceMeters)}
       </span>
     </div>
-    <div role="table" aria-label="Listing differences" className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden text-sm">
-      <div role="row" className={grid + ' bg-slate-50 dark:bg-slate-800/60'}>
-        <div role="columnheader" className="hidden md:flex flex-col justify-center px-3 text-xs font-semibold gap-1">
-          Name <Difference status={nameStatus}/>
-        </div>
-        {[candidate, other].map((p,i) => (
-          <div key={i} role="columnheader" className={compared + ' ' + (i ? divider : 'bg-sky-50 dark:bg-sky-950/50 md:border-l border-slate-200 dark:border-slate-700')}>
-            <div className={'flex flex-wrap gap-1 items-center font-bold text-xs mb-1 ' + (i ? 'text-slate-600 dark:text-slate-300' : 'text-sky-800 dark:text-sky-300')}>
-              {i ? 'Existing listing' : 'New listing'}
-              {i === 1 && <span className={match.published ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}>
-                · {match.published ? 'Live' : 'Not live'}
-              </span>}
-            </div>
-            <div className="text-sm sm:text-base font-bold leading-snug">
-              {nameStatus === 'Different' ? <ComparedText value={p.name} other={i ? candidate.name : other.name}/> : p.name}
-            </div>
+    <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden text-sm">
+      <ComparisonMap candidate={candidate} other={other}/>
+      <div role="table" aria-label="Listing differences">
+        <div role="row" className={grid + ' grid-rows-[auto_auto] bg-slate-50 dark:bg-slate-800/60'}>
+          <div role="columnheader" className="hidden row-span-2 md:flex flex-col justify-center px-3 text-xs font-semibold gap-1">
+            Name <Difference status={nameStatus}/>
           </div>
-        ))}
-      </div>
-      {visible.map(r => (
-        <div role="row" key={r.key} className={grid + ' border-t border-slate-200 dark:border-slate-700 ' +
-            (r.status === 'Different' ? 'bg-amber-50 dark:bg-amber-950/30' : '')}>
-          <div role="rowheader" className="px-3 pt-2 md:py-2 col-span-2 md:col-span-1 flex md:flex-col gap-x-2 md:justify-center items-center md:items-start font-bold text-xs">
-            {r.label} <Difference status={r.status}/>
-          </div>
-          {[r.a,r.b].map((value,i) => (
-            <div key={i} role="cell" className={compared + ' flex items-center ' + (i ? divider : 'md:border-l border-slate-200 dark:border-slate-700') +
-              (r.status === 'Different' ? ' font-semibold' : '')}>
-              {r.status === 'Different' && (r.key === 'address' || r.key === 'branch')
-                ? <span><ComparedText value={value} other={i ? r.a : r.b} /></span>
-                : value || <span className={'text-xs italic ' + dim}>Not provided</span>}
+          {[candidate, other].map((p,i) => (
+            <div key={i} role="columnheader" className={compared + ' grid row-span-2 grid-rows-subgrid ' + (i ? divider : 'bg-sky-50 dark:bg-sky-950/50 md:border-l border-slate-200 dark:border-slate-700')}>
+              <div className={'flex flex-wrap gap-1 items-center font-bold text-xs mb-1 ' + (i ? 'text-slate-600 dark:text-slate-300' : 'text-sky-800 dark:text-sky-300')}>
+                <PinKey index={i}/>
+                {i === 1 && <span className={match.published ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}>
+                  · {match.published ? 'Live' : 'Not live'}
+                </span>}
+              </div>
+              <div className="text-sm sm:text-base font-bold leading-snug">
+                {nameStatus === 'Different' ? <ComparedText value={p.name} other={i ? candidate.name : other.name}/> : p.name}
+              </div>
             </div>
           ))}
         </div>
-      ))}
-      <div role="row" className={grid + ' border-t border-slate-200 dark:border-slate-700'}>
-        <div role="rowheader" className="px-3 pt-2 md:py-2 col-span-2 md:col-span-1 flex md:items-center text-xs font-bold">Check sources</div>
-        {[candidate,other].map((p,i) => <div role="cell" key={i} className={compared + ' ' + (i ? divider : 'md:border-l border-slate-200 dark:border-slate-700')}>
-          <ListingLinks listing={p} live={i === 1 && match.published} />
-        </div>)}
+        {visible.map(r => (
+          <div role="row" key={r.key} className={grid + ' border-t border-slate-200 dark:border-slate-700 ' +
+              (r.status === 'Different' ? 'bg-amber-50 dark:bg-amber-950/30' : '')}>
+            <div role="rowheader" className="px-3 pt-2 md:py-2 col-span-2 md:col-span-1 flex md:flex-col gap-x-2 md:justify-center items-center md:items-start font-bold text-xs">
+              {r.label} <Difference status={r.status}/>
+            </div>
+            {[r.a,r.b].map((value,i) => (
+              <div key={i} role="cell" className={compared + ' flex items-center ' + (i ? divider : 'md:border-l border-slate-200 dark:border-slate-700') +
+                (r.status === 'Different' ? ' font-semibold' : '')}>
+                {r.status === 'Different' && (r.key === 'address' || r.key === 'branch')
+                  ? <span><ComparedText value={value} other={i ? r.a : r.b} /></span>
+                  : value || <span className={'text-xs italic ' + dim}>Not provided</span>}
+              </div>
+            ))}
+          </div>
+        ))}
+        <div role="row" className={grid + ' border-t border-slate-200 dark:border-slate-700'}>
+          <div role="rowheader" className="px-3 pt-2 md:py-2 col-span-2 md:col-span-1 flex md:items-center text-xs font-bold">Check sources</div>
+          {[candidate,other].map((p,i) => <div role="cell" key={i} className={compared + ' ' + (i ? divider : 'md:border-l border-slate-200 dark:border-slate-700')}>
+            <ListingLinks listing={p} live={i === 1 && match.published} />
+          </div>)}
+        </div>
       </div>
     </div>
     <div className={'flex flex-wrap gap-x-4 gap-y-2 items-center text-xs ' + dim}>
