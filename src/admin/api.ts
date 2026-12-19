@@ -648,9 +648,30 @@ export interface DiscoveryOverviewPayload {
   settings: DiscoveryBotSettingsRow;
 }
 
+export interface ReviewListing {
+  id: string;
+  name: string;
+  category: string | null;
+  subcategory: string | null;
+  branch: string | null;
+  state: string | null;
+  lga: string | null;
+  city: string | null;
+  address: string | null;
+  phone: string | null;
+  secondaryPhone: string | null;
+  website: string | null;
+  email: string | null;
+  openingHours: string | null;
+  sourceId: string | null;
+  sourceUrl: string | null;
+  mapUrl: string | null;
+  coordinates: {latitude: number; longitude: number} | null;
+}
+
 export interface DiscoveryReviewQueueRow {
   signalDetail?: string | null;
-  business?: { name: string; state: string; lga: string; phone: string | null; website: string | null } | null;
+  business?: ReviewListing | null;
   id: string;
   discoveredBusinessId: string | null;
   businessId: string | null;
@@ -661,25 +682,16 @@ export interface DiscoveryReviewQueueRow {
   adminDecision: string | null;
   adminNote: string | null;
   createdAt: number;
-  candidate: {
-    id: string;
-    name: string;
-    category: string | null;
-    state: string | null;
-    lga: string | null;
-    address: string | null;
-    phone: string | null;
-    website: string | null;
-    email: string | null;
-    openingHours: string | null;
-    sourceId: string | null;
-    sourceUrl: string | null;
+  candidate: (ReviewListing & {
     verificationTier: string;
     lifecycleStatus: string;
     corroboratingSourceCount: number;
     attributionText: string | null;
-  } | null;
+  }) | null;
   duplicateCandidates: Array<{
+    listing: ReviewListing | null;
+    resolution: string;
+    canMerge: boolean;
     candidateId?: string;
     targetName?: string;
     distanceMeters?: number | null;
@@ -763,15 +775,17 @@ export interface DiscoveryChangeHistoryRow {
 export const fetchDiscoveryOverview = () =>
   apiFetch<DiscoveryOverviewPayload>('/api/v1/admin/discovery/overview');
 
-export const fetchDiscoveryReviewQueue = async (
-  status = 'pending',
-  limit = 60,
-): Promise<DiscoveryReviewQueueRow[]> =>
-  (
-    await apiFetch<{ items: DiscoveryReviewQueueRow[] }>(
-      `/api/v1/admin/discovery/review-queue?status=${encodeURIComponent(status)}&limit=${limit}`,
-    )
-  ).items;
+export interface ReviewPage {
+  items: DiscoveryReviewQueueRow[];
+  total: number;
+  duplicates: number;
+  offset: number;
+}
+
+export const fetchDiscoveryReviewQueue = (status: string, group: string, search: string, offset: number, limit: number) => {
+  const params = new URLSearchParams({status, group, search, offset: String(offset), limit: String(limit)});
+  return apiFetch<ReviewPage>(`/api/v1/admin/discovery/review-queue?${params}`);
+};
 
 export const resolveDiscoveryMatches = async () => {
   const result = await apiFetch<{ checked: number; merged: number; branches: number }>(
