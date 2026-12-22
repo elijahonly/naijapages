@@ -30,6 +30,10 @@ function securityPlugin(): Plugin {
         '  Cache-Control: public, max-age=31536000, immutable',
         '/data/verified-businesses/*',
         '  Cache-Control: public, max-age=3600, stale-while-revalidate=86400',
+        '/',
+        '  Cache-Control: no-cache',
+        '/entry-recovery.js',
+        '  Cache-Control: no-cache',
         '/index.html',
         '  Cache-Control: no-cache',
       );

@@ -1949,7 +1949,7 @@ test('review page loads current comparisons, guards merge targets and filters ac
     assert.equal(match.listing.address,'25 West Road');
     assert.equal(match.listing.phone,'08031111111');
     assert.equal(match.listing.subcategory,'tourism:guest_house');
-    assert.ok('distanceMeters' in match && match.distanceMeters === 11);
+    assert.ok('distanceMeters' in match && match.distanceMeters != null && Math.abs(match.distanceMeters - 11.1195) < 0.001);
     assert.equal('raw_source_data_json' in match.listing,false);
     const first = await getAdminReviewPage(DB,{status:'all',limit:1});
     const second = await getAdminReviewPage(DB,{status:'all',limit:1,offset:1});
@@ -1978,7 +1978,7 @@ test('review page loads current comparisons, guards merge targets and filters ac
       'https://www.google.com/maps/place/North/@6.1,7.5,17z/data=!8m2!3d5.525!4d7.45!16sabc']) {
       const pinned = await withMap(url);
       assert.deepEqual(pinned.listing?.coordinates,{latitude:5.525,longitude:7.45});
-      assert.ok('distanceMeters' in pinned && pinned.distanceMeters === 11);
+      assert.ok('distanceMeters' in pinned && pinned.distanceMeters != null && Math.abs(pinned.distanceMeters - 11.1195) < 0.001);
     }
     for (const url of ['https://google.com/maps/place/North/@6.1,7.5,17z',
       'https://google.com/maps/dir/North/South/data=!3d5.525!4d7.45',
