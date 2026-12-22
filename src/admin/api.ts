@@ -802,12 +802,22 @@ export const hideNonBusinesses = (items: FilterMatch[]) =>
     method:'POST', body:{ selected: items.map(({ id, version }) => ({ id, version })) },
   });
 
-export const resolveDiscoveryMatches = async () => {
-  const result = await apiFetch<{ checked: number; merged: number; branches: number }>(
-    '/api/v1/admin/discovery/review-queue/resolve-matches', { method: 'POST', body: {} },
-  );
-  notifyAll();
-  return result;
+export const resolveDiscoveryMatches = async (includeBranches: boolean) => {
+  const totals = { checked: 0, merged: 0, branches: 0 };
+  let after = '';
+  try {
+    do {
+      const query = new URLSearchParams({ mode: includeBranches ? 'all' : 'merge', after });
+      const result = await apiFetch<typeof totals & { next: string | null }>(
+        '/api/v1/admin/discovery/review-queue/resolve-matches?' + query, { method: 'POST', body: {} },
+      );
+      totals.checked += result.checked;
+      totals.merged += result.merged;
+      totals.branches += result.branches;
+      after = result.next ?? '';
+    } while (after);
+    return totals;
+  } finally { notifyAll(); }
 };
 
 export const decideDiscoveryReviewItem = async (

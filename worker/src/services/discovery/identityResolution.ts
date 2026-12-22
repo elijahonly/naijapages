@@ -1,6 +1,6 @@
-import { haversineDistanceMeters } from './deduplication';
+import { exactDistanceMeters } from './deduplication';
 import { normalizeNigerianPhone, extractCanonicalDomain } from './normalization';
-import { isWithinNigeriaBounds } from '../../lib/discoveryValidation';
+import { listingPoint } from './listingPoint';
 import { nonBusinessReason, savedTags } from './businessEligibility';
 
 interface Place {
@@ -18,6 +18,7 @@ interface Place {
   email?: string | null;
   latitude?: number | null;
   longitude?: number | null;
+  google_map_url?: string | null;
   source_id?: string | null;
   source_record_type?: string | null;
 }
@@ -27,58 +28,61 @@ const key = (s?: string | null) => s?.normalize('NFKC').toLowerCase().replace(/[
 const address = (s?: string | null) => key(s).replace(/^no (\d)/, '$1')
   .replace(/\brd\b/g, 'road').replace(/\bst\b/g, 'street').replace(/\bave\b/g, 'avenue');
 const differs = (a?: string | null, b?: string | null) => Boolean(key(a) && key(b) && key(a) !== key(b));
-const pin = (p: Place) => p.latitude != null && p.longitude != null && isWithinNigeriaBounds(p.latitude, p.longitude);
+const pin = (p: Place) => listingPoint(p.latitude, p.longitude, p.google_map_url);
+const hasCoordinate = (p: Place) => p.latitude != null || p.longitude != null;
+export const AUTO_MERGE_METRES = 100;
 const osm = 'openstreetmap_overpass';
 
 // Publication confidence measures listing quality. It never proves two listings
 // are the same outlet. Preserve branch numbers, units and department names.
 export function decideIdentity(a: Place, b: Place): Decision | null {
-  if (nonBusinessReason(a, savedTags(a.raw_source_data_json)) ||
-      nonBusinessReason(b, savedTags(b.raw_source_data_json))) return null;
+  const tagsA = savedTags(a.raw_source_data_json), tagsB = savedTags(b.raw_source_data_json);
+  if (nonBusinessReason(a, tagsA) || nonBusinessReason(b, tagsB)) return null;
   if (!key(a.name) || key(a.name) !== key(b.name) || !key(a.category) ||
       key(a.category) !== key(b.category) || !key(a.state) || !key(b.state) ||
       differs(a.subcategory, b.subcategory)) return null;
-  if ([a, b].some(p => (p.latitude != null || p.longitude != null) && !pin(p))) return null;
-  const distance = pin(a) && pin(b)
-    ? haversineDistanceMeters(a.latitude!, a.longitude!, b.latitude!, b.longitude!) : null;
+  const first = pin(a), second = pin(b);
+  if ((hasCoordinate(a) && !first) || (hasCoordinate(b) && !second)) return null;
+  const distance = first && second
+    ? exactDistanceMeters(first.latitude, first.longitude, second.latitude, second.longitude) : null;
   const addr = address(a.address), other = address(b.address);
-  const precise = (s: string) => /^(?:(?:plot|shop|unit|suite|block) )?\d+[a-z]?\s+\S+\s+\S+/.test(s);
-  const sameAddress = Boolean(addr && addr === other && precise(addr));
   const sameMap = a.source_id === osm && b.source_id === osm;
   const outlets = sameMap && a.source_record_type === 'osm_node' && b.source_record_type === 'osm_node' &&
     a.subcategory === b.subcategory && /^(amenity:bank|shop:[a-z_]+)$/.test(a.subcategory ?? '');
-  const separated = distance === null ? differs(a.state, b.state) : distance > 350 || (outlets && distance >= 200);
+  const separated = distance === null ? differs(a.state, b.state) : Math.round(distance) > 350 || (outlets && Math.round(distance) >= 200);
   if (separated && !(addr && addr === other)) {
     return { action: 'keep_separate_branch', reason: distance === null
-      ? 'Matching businesses in different states.' : `Separate locations ${distance} m apart with matching name and business type.` };
+      ? 'Matching businesses in different states.' : `Separate locations ${Math.round(distance)} m apart with matching name and business type.` };
   }
-  // Contradictory locality or contact data can indicate a move or a second unit.
+  // Never round a pair outside the radius into it. The nanometre tolerance
+  // only absorbs floating-point error for pins exactly on the boundary.
+  if (distance === null || distance > AUTO_MERGE_METRES + 1e-8) return null;
+
+  // Two nearby pins may be adjacent outlets in the same mall or on one road.
+  // Keep contradictory information and one-sided unit numbers for review.
   if (differs(a.state, b.state) || differs(a.lga, b.lga) || differs(a.city, b.city) ||
-      (addr && other && addr !== other) || (distance !== null && distance > 20) ||
-      (a.website && b.website && extractCanonicalDomain(a.website) !== extractCanonicalDomain(b.website)) ||
-      (a.email && b.email && a.email.toLowerCase() !== b.email.toLowerCase())) return null;
-  const phone = normalizeNigerianPhone(a.phone)?.e164;
-  const samePhone = Boolean(phone && phone === normalizeNigerianPhone(b.phone)?.e164);
-  if ((a.phone && b.phone && !samePhone) || (a.secondary_phone && b.secondary_phone &&
-      normalizeNigerianPhone(a.secondary_phone)?.e164 !== normalizeNigerianPhone(b.secondary_phone)?.e164)) return null;
-  // A mapped point near the same named facility outline's centre can represent
-  // one place twice. Exclude generic building tags and neighbouring points.
-  const pointAndArea = sameMap && distance !== null && distance <= 12 &&
-    [a.source_record_type, b.source_record_type].sort().join('/') === 'osm_node/osm_way' &&
-    a.subcategory === b.subcategory && /^(healthcare|amenity|tourism|shop|leisure):[a-z_]+$/.test(a.subcategory ?? '') &&
-    key(a.name).split(' ').length >= 3;
-  const sharedLocality = Boolean((key(a.lga) && key(a.lga) === key(b.lga)) ||
-    (key(a.city) && key(a.city) === key(b.city)));
-  // Shared corporate numbers are common. Require the same locality and
-  // matching address information before using a phone plus two nearby pins.
-  const sameContactAndPin = samePhone && sharedLocality && addr === other && distance !== null && distance <= 10;
-  if (pointAndArea || (sameAddress && (distance !== null || (samePhone && sharedLocality))) ||
-      sameContactAndPin) {
-    return { action: 'merge_duplicate', reason: 'Exact name and business type. ' + (pointAndArea
-      ? `Matching map point and area centre ${distance} m apart.`
-      : sameAddress ? 'Matching numbered address and corroborating location or phone.' : `Matching phone and positions ${distance} m apart.`) };
+      (addr && other && addr !== other) ||
+      ((!addr || !other) && /^(?:(?:plot|shop|unit|suite|block) )?\d+[a-z]?\b/.test(addr || other)) ||
+      (a.email && b.email && a.email.trim().toLowerCase() !== b.email.trim().toLowerCase())) return null;
+  for (const field of ['branch', 'ref', 'addr:unit', 'addr:door', 'addr:floor', 'level']) {
+    const left = tagsA?.[field], right = tagsB?.[field];
+    if (left == null && right == null) continue;
+    if (key(String(left ?? '')) !== key(String(right ?? ''))) return null;
   }
-  return null;
+  if (differs(String(tagsA?.['addr:housenumber'] ?? ''), String(tagsB?.['addr:housenumber'] ?? ''))) return null;
+  if (a.website && b.website) {
+    const domain = (s: string) => extractCanonicalDomain(s) ?? s.trim().toLowerCase();
+    if (domain(a.website) !== domain(b.website)) return null;
+  }
+  for (const field of ['phone','secondary_phone'] as const) {
+    const left = a[field], right = b[field];
+    if (!left || !right) continue;
+    const phone = normalizeNigerianPhone(left)?.e164;
+    if (!phone || phone !== normalizeNigerianPhone(right)?.e164) return null;
+  }
+  const separation = distance > 0 && distance < 1 ? 'less than 1 m' : Math.round(distance) + ' m';
+  return { action: 'merge_duplicate',
+    reason: `Same name and business type, no conflicting outlet details. Pins ${separation} apart (limit ${AUTO_MERGE_METRES} m).` };
 }
 
 interface Pair extends Place {
@@ -168,23 +172,31 @@ async function applyDecision(db: D1Database, row: Pair, decision: Decision, now:
   return (await db.batch(statements))[0].meta.changes === 1;
 }
 
-export async function resolvePendingIdentities(db: D1Database, now = Date.now()) {
-  const rows = await db.prepare(`SELECT d.id,d.name,d.category,d.subcategory,d.state,d.lga,d.city,
+export async function resolvePendingIdentities(
+  db: D1Database, now = Date.now(), manual?: { after: string; includeBranches: boolean },
+) {
+  // Walk a manual sweep by stable queue ID. Offset pagination would skip rows
+  // as completed merges disappear. The scheduler keeps its oldest-first rotation.
+  const pageSize = manual ? 20 : 50;
+  const query = db.prepare(`SELECT d.id,d.name,d.category,d.subcategory,d.state,d.lga,d.city,
     d.address,d.phone,d.secondary_phone,d.website,d.email,d.latitude,d.longitude,d.source_id,d.source_record_type,
     d.raw_source_data_json,d.updated_at,q.id AS queue_id,q.updated_at AS queue_version,l.id AS link_id,l.updated_at AS link_version,
     cfg.monitoring_default_days,coalesce(t.id,b.id) AS target_id,coalesce(t.updated_at,b.updated_at) AS target_version,
     json_object('name',coalesce(t.name,b.name),'category',coalesce(t.category,b.category),'subcategory',t.subcategory,
-      'raw_source_data_json',t.raw_source_data_json,
+      'raw_source_data_json',t.raw_source_data_json,'google_map_url',b.google_map_url,
       'state',coalesce(t.state,b.state),'lga',coalesce(t.lga,b.lga),'city',t.city,'address',coalesce(t.address,b.address),
       'phone',coalesce(t.phone,b.phone),'secondary_phone',coalesce(t.secondary_phone,b.secondary_phone),
       'website',coalesce(t.website,b.website),'email',coalesce(t.email,b.email),
       'latitude',t.latitude,'longitude',t.longitude,'source_id',t.source_id,'source_record_type',t.source_record_type) AS target_json
-    ${eligible} ORDER BY q.updated_at,q.id LIMIT 50`).all<Pair>();
-  const result = { checked: rows.results.length, merged: 0, branches: 0 };
+    ${eligible} ${manual ? 'AND q.id > ? ORDER BY q.id' : 'ORDER BY q.updated_at,q.id'} LIMIT ?`);
+  const rows = await (manual ? query.bind(manual.after,pageSize) : query.bind(pageSize)).all<Pair>();
+  const result = { checked: rows.results.length, merged: 0, branches: 0,
+    next: manual && rows.results.length === pageSize ? rows.results[pageSize-1].queue_id : null };
   const held: Pair[] = [];
   for (const row of rows.results) {
     const decision = decideIdentity(row, JSON.parse(row.target_json));
-    if (!decision) { held.push(row); continue; }
+    if (!decision) { if (!manual) held.push(row); continue; }
+    if (manual && !manual.includeBranches && decision.action === 'keep_separate_branch') continue;
     if (!await applyDecision(db,row,decision,now)) continue;
     if (decision.action === 'merge_duplicate') result.merged++;
     else result.branches++;

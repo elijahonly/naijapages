@@ -20,6 +20,7 @@ export default function ReviewQueue({ settings, refresh, dryRun }: Props) {
   const [lastOnPage, setLastOnPage] = useState(false);
   const [busy, setBusy] = useState(false);
   const [resolving, setResolving] = useState(false);
+  const [checkResult, setCheckResult] = useState('');
   const [revision, setRevision] = useState(0);
   const confirm = useConfirm();
   const toast = useToast();
@@ -55,15 +56,18 @@ export default function ReviewQueue({ settings, refresh, dryRun }: Props) {
   };
   const runChecks = async () => {
     const res = await confirm({
-      title: 'Check pending duplicates?',
-      message: 'The bot will check up to 50 pending cases across the entire queue, including cases outside your filters. It can publish branches and merge clear duplicates. Uncertain matches will stay here.',
+      title: 'Merge matching listings within 100 m?',
+      message: 'Check eligible pending cases across the entire queue. The bot merges listings with the same name and business type up to 100 metres apart. Conflicting branches, addresses or contact details stay under review. The live listing keeps its details and both source records.',
+      checkbox: { label: 'Also publish clear branches as separate listings' },
       confirmLabel: 'Run automatic checks',
     });
     if (!res.ok) return;
+    setCheckResult('');
     setResolving(true);
     try {
-      const result = await resolveDiscoveryMatches();
-      toast.success(`Checked ${result.checked} matches. Published ${result.branches} branches and merged ${result.merged} duplicates.`);
+      const result = await resolveDiscoveryMatches(res.checked);
+      setCheckResult(`Checked ${result.checked} eligible matches. Merged ${result.merged} duplicates within 100 m.` +
+        (res.checked ? ` Published ${result.branches} branches.` : ''));
       setRevision(r => r+1);
     } catch (err) {
       toast.error(friendlyError(err,'Could not check pending matches.'));
@@ -113,6 +117,7 @@ export default function ReviewQueue({ settings, refresh, dryRun }: Props) {
           <span className="hidden sm:inline">{groups[id]}</span><span className="sm:hidden">{{all:'All',duplicates:'Duplicates',other:'Other'}[id]}</span><span className="tabular-nums opacity-80">{!data.key ? '…' : counts[id]}</span>
         </button>)}
     </div>
+    {checkResult && <p role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-900 dark:bg-emerald-950 dark:text-emerald-100">{checkResult}</p>}
     {error ? <ErrorNote>{error} <button type="button" className="underline" onClick={() => setRevision(r=>r+1)}>Try again</button></ErrorNote>
       : stale || loading ? <Spinner label="Loading reviews…" /> : !item ? (
         <Card><EmptyState icon={<CheckCircle2 size={24}/>} title={search ? 'No matching cases' : 'No cases in this view'}
