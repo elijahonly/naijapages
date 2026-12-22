@@ -146,11 +146,11 @@ All secrets (e.g., `BETTER_AUTH_SECRET`, optional provider keys) are configured 
 
 ### Resolving pending matches
 
-After each live national scan, the bot checks up to 50 pending duplicate cases. An admin can also run **Resolve clear matches** in the Review Queue. Both paths respect the same source, confidence, publishing and pause controls. A high confidence score alone cannot establish that two records represent the same outlet.
+After each live national scan, the bot checks up to 50 pending duplicate cases. In the Review Queue, **Resolve clear matches** checks all eligible pending cases in batches of 20. The manual check only merges duplicates unless the admin also selects branch publication. Both paths respect the same source, confidence, publishing and pause controls. A high confidence score alone cannot establish that two records represent the same outlet.
 
 - A case needs one eligible published match, the same full name and business type, and no active review or conflicting evidence.
 - Separate locations over 350 m apart, different states without comparable coordinates, or two matching OpenStreetMap bank or shop points at least 200 m apart can qualify as separate branches. A shared address with conflicting coordinates needs review. Approved branches have their own listing and monitoring schedule.
-- A merge requires a matching numbered address with pins within 20 m, or the same address, phone and locality if coordinates are missing. Other evidence can qualify when the same phone, locality and address information accompany pins within 10 m, or a matching OpenStreetMap point and facility outline have a specific matching type, at least three name words and centres within 12 m. Different unit numbers, contacts, services or localities block the merge.
+- The bot automatically merges matching listings up to and including **100 metres** apart. It measures straight-line distance between two valid pins before rounding. A member’s explicit Google Maps pin can qualify. A missing pin, ambiguous target, private residence, or conflicting branch, unit, address, contact or locality keeps the case out of automatic merging.
 - Merges preserve both original records and their evidence. The duplicate ID resolves to the single surviving public listing. Ownership and verified badges stay with the original listing. The review task and change history record the decision and target.
 - Ambiguous cases stay pending. To merge manually, compare each possible match and choose **Merge duplicate** for exactly one live listing.
 

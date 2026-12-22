@@ -17,6 +17,7 @@
  */
 import { isWithinNigeriaBounds } from '../../lib/discoveryValidation';
 import { nonBusinessReason } from './businessEligibility';
+import { mapPin } from './listingPoint';
 import {
   getDiscoveryBotSettings,
   recordBusinessChangeHistory,
@@ -92,6 +93,7 @@ interface MatchComparisonRow {
   source_id?: string | null;
   source_record_id?: string | null;
   cac_number?: string | null;
+  google_map_url?: string | null;
 }
 
 interface QueuedDuplicateCandidate {
@@ -695,7 +697,7 @@ async function runVerificationAndPublishingGate(
 // Approved listings do not change during ingestion. Reuse the same state shortlist
 // within this batch only. New discoveries still see earlier inserts in their batch.
 function memberLookup(db: D1Database, candidates: NormalizedDiscoveredCandidate[]) {
-  const fields = 'id, name, category, state, lga, address, phone, secondary_phone, website, cac_number';
+  const fields = 'id, name, category, state, lga, address, phone, secondary_phone, website, cac_number, google_map_url';
   const states = new Map<string, MatchComparisonRow[]>();
   const contacts = new Map<NormalizedDiscoveredCandidate, MatchComparisonRow[]>();
 
@@ -804,6 +806,7 @@ async function findCrossSourceMatches(
         secondaryPhone: row.secondary_phone,
         website: row.website,
         cacNumber: row.cac_number,
+        ...mapPin(row.google_map_url),
       });
       if (match.decision !== 'unrelated') {
         duplicateCandidates.push({

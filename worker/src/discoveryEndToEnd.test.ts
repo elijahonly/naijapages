@@ -1360,12 +1360,13 @@ test('Hourly discovery processes 50 features, holds a duplicate and resumes at f
     assert.equal(settings.maxBatchSize, 50);
 
     // Many branches exercise the full identity shortlist. The final node
-    // repeats the first location under a different OpenStreetMap ID.
+    // shares a pin with the first, but has a separate unit number.
     const rows = Array.from({ length: 49 }, (_, i) => ({
       type: 'node', id: i + 1, lat: 5.525 + Math.floor(i / 7) * 0.005, lon: 7.45 + (i % 7) * 0.005,
       tags: { name: 'Cedar Market', shop: 'supermarket' },
     }));
-    rows.push({ ...rows[0], id: 50 });
+    const otherUnit = { ...rows[0].tags, 'addr:unit': '4A' };
+    rows.push({ ...rows[0], id: 50, tags: otherUnit });
     const runPage = async (time: number, elements: typeof rows) => {
       const tick = await handleDiscoveryScheduled({ cron: DISCOVERY_CRON, scheduledTime: time }, ctx.env);
       assert.equal(tick.enqueuedJobIds.length, 1);
@@ -1397,7 +1398,7 @@ test('Hourly discovery processes 50 features, holds a duplicate and resumes at f
     const nextQuery = await runPage(start + 3600000, [bakery, { ...bakery, id: 52 }]);
     assert.match(nextQuery, /\(if:id\(\) > 50\)/);
     assert.equal((await readNationalScan(DB)).cursor.cell, 1);
-    assert.equal(await DB.prepare("SELECT review_status FROM discovered_businesses WHERE source_record_id='node/52'").first('review_status'), 'needs_review');
+    assert.equal(await DB.prepare("SELECT review_status FROM discovered_businesses WHERE source_record_id='node/52'").first('review_status'), 'duplicate');
     assert.equal(await DB.prepare("SELECT count(*) AS n FROM discovered_businesses WHERE lifecycle_status='published'").first('n'), 50);
   } finally { await ctx.dispose(); }
 });
@@ -1801,6 +1802,35 @@ test('identity resolution needs an outlet-level match and protects different ser
   assert.equal(decideIdentity({ ...a, subcategory: 'amenity:bank' }, { ...a, subcategory: 'amenity:atm' }), null);
 });
 
+test('automatic merges use the inclusive 100 m radius without rounding or crossing branch boundaries', () => {
+  const place = { name:'Unity Pharmacy',category:'Health',subcategory:'amenity:pharmacy',state:'Abia',
+    latitude:5.525,longitude:7.45,source_id:'openstreetmap_overpass',source_record_type:'osm_node' };
+  const north = (metres:number) => ({ ...place, latitude:place.latitude + (metres/6371000)*180/Math.PI });
+  for (const distance of [0,0.25,15,55,99.99,100]) {
+    const result = decideIdentity(place, { ...north(distance),name:' UNITY pharmacy ' });
+    assert.equal(result?.action,'merge_duplicate',String(distance));
+    assert.match(result!.reason,/100 m/);
+  }
+  for (const distance of [100.001,100.4,101,120,180]) {
+    assert.equal(decideIdentity(place,north(distance)),null,String(distance));
+  }
+  for (const change of [{name:'Unity Dental'}, {category:'Beauty'}, {subcategory:'amenity:clinic'},
+      {latitude:null,longitude:null}, {longitude:NaN}, {state:'Rivers'}, {address:'Unit 4 Market Plaza'}]) {
+    assert.equal(decideIdentity(place,{...north(60),...change}),null);
+  }
+  for (const field of ['branch','ref','addr:unit','addr:floor','addr:housenumber','level']) {
+    const raw = (value:string) => JSON.stringify({tags:{[field]:value}});
+    assert.equal(decideIdentity({...place,raw_source_data_json:raw('1')},
+      {...north(2),raw_source_data_json:raw('2')}),null,field);
+  }
+  const member = { ...place,latitude:null,longitude:null,source_id:null,source_record_type:null };
+  assert.equal(decideIdentity(place,{...member,google_map_url:'https://maps.google.com/?q=5.5258,7.45'})?.action,'merge_duplicate');
+  assert.equal(decideIdentity(place,{...member,google_map_url:'https://maps.google.com/?q=5.526,7.45'}),null);
+  assert.equal(decideIdentity(place,{...member,google_map_url:'https://google.com/maps/place/Unity/@5.525,7.45,17z'}),null);
+  const contact = { ...member,phone:'08031234567',address:'12 Main Street',city:'Aba' };
+  assert.equal(decideIdentity(contact,contact),null);
+});
+
 test('national scan merges one point and outline, publishes separate bank branches and preserves ambiguous matches', async () => {
   const ctx = await setupE2ED1();
   const { DB } = ctx.env;
@@ -1815,7 +1845,7 @@ test('national scan merges one point and outline, publishes separate bank branch
       { type: 'node', id: 3, lat: 5.5472, lon: 7.45, tags: { name: 'Garden Bank', amenity: 'bank' } },
       { type: 'node', id: 4, lat: 5.565, lon: 7.45, tags: { name: 'Sky Garden', amenity: 'restaurant' } },
       { type: 'node', id: 5, lat: 5.56503, lon: 7.45, tags: { name: 'Sky Garden', tourism: 'guest_house' } },
-      { type: 'way', id: 6, center: { lat: 5.52504, lon: 7.45 }, tags: { name: 'River View Hospital', healthcare: 'hospital' } },
+      { type: 'way', id: 6, center: { lat: 5.52583, lon: 7.45 }, tags: { name: 'River View Hospital', healthcare: 'hospital' } },
     ];
     await handleDiscoveryScheduled({ cron: DISCOVERY_CRON, scheduledTime: now }, ctx.env);
     const run = await handleDiscoveryQueueBatch(buildQueueBatch(ctx.sentMessages.splice(0)).batch, ctx.env, undefined,
@@ -2039,4 +2069,40 @@ test('the bot skips a whole snapshot page of non-businesses and resumes at the n
   const next = await osmSourceAdapter.discover(request,env,{...options,scan:first.nextScan});
   assert.deepEqual(next.candidates.map(c=>c.name),['Abia Books']);
   assert.equal(next.nextScan?.cell,1);
+});
+
+test('manual 100 m sweep keeps its position as rows disappear and does not publish branches', async () => {
+  const ctx = await setupE2ED1();
+  const {DB} = ctx.env;
+  const now = Date.UTC(2026,11,22,15);
+  try {
+    await ensureDefaultDiscoverySources(DB,now);
+    await DB.prepare("UPDATE discovery_sources SET permission_status='approved',enabled=1 WHERE id='openstreetmap_overpass'").run();
+    await updateDiscoveryBotSettings(DB,{autoPublishEnabled:true,autoPublishMinConfidence:0.4,autoPublishMinSources:1},ADMIN_ACTOR.email,now);
+    await DB.batch([
+      DB.prepare(`WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM seq WHERE n<21)
+        INSERT INTO discovered_businesses(id,source_id,source_record_id,source_record_type,name,normalized_name,category,subcategory,
+          state,latitude,longitude,review_status,lifecycle_status,confidence_score,verification_notes,first_seen_at,last_seen_at,created_at,updated_at)
+        SELECT printf('dbiz_%02d',n),'openstreetmap_overpass','node/'||(n+1),'osm_node','Unity Books','unity books','Retail','shop:books',
+          'Abia',CASE WHEN n=0 THEN 5.525 WHEN n=10 THEN 5.527 WHEN n IN (1,21) THEN 5.5258 ELSE 5.526 END,7.45,
+          CASE WHEN n=0 THEN 'approved' ELSE 'needs_review' END,CASE WHEN n=0 THEN 'published' ELSE 'pending_admin_review' END,
+          0.8,'{"contradictionCount":0,"closureSignalCount":0}',0,0,0,0 FROM seq`),
+      DB.prepare(`INSERT INTO business_evidence(id,discovered_business_id,source_id,evidence_type,field_name,collected_at,created_at)
+        SELECT 'e'||id,id,source_id,'source_record','name',0,0 FROM discovered_businesses`),
+      DB.prepare(`INSERT INTO business_identity_links(id,canonical_group_id,discovered_business_id,matched_discovered_business_id,decision,created_at,updated_at)
+        SELECT 'l'||id,'group',id,'dbiz_00','possible_duplicate',0,0 FROM discovered_businesses WHERE id!='dbiz_00'`),
+      DB.prepare(`INSERT INTO bot_review_queue(id,discovered_business_id,review_reason,suggested_action,confidence_score,created_at,updated_at)
+        SELECT 'q'||id,id,'possible_duplicate','request_verification',0.8,0,0 FROM discovered_businesses WHERE id!='dbiz_00'`),
+    ]);
+    const first = await resolvePendingIdentities(DB,now,{after:'',includeBranches:false});
+    assert.deepEqual(first,{checked:20,merged:1,branches:0,next:'qdbiz_20'});
+    const second = await resolvePendingIdentities(DB,now+1,{after:first.next!,includeBranches:false});
+    assert.deepEqual(second,{checked:1,merged:1,branches:0,next:null});
+    assert.equal((await getBusinessById(DB,'dbiz_21'))?.id,'dbiz_00');
+    assert.equal(await DB.prepare("SELECT count(*) AS n FROM bot_review_queue WHERE review_status='pending' AND updated_at=0").first('n'),19);
+    assert.equal(await DB.prepare("SELECT count(*) AS n FROM business_change_history WHERE reason LIKE '%100 m%'").first('n'),2);
+    const rerun = await resolvePendingIdentities(DB,now+2,{after:'',includeBranches:true});
+    assert.equal(rerun.merged,0);
+    assert.equal(rerun.branches,1);
+  } finally { await ctx.dispose(); }
 });

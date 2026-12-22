@@ -54,7 +54,9 @@ export interface BusinessMatchResult {
   reason: string;
 }
 
-export function haversineDistanceMeters(
+// Keep the unrounded result for eligibility checks. The existing match scores
+// and review API use whole metres for display and their broader search bands.
+export function exactDistanceMeters(
   lat1: number,
   lon1: number,
   lat2: number,
@@ -68,7 +70,11 @@ export function haversineDistanceMeters(
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.round(R * c);
+  return R * c;
+}
+
+export function haversineDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number) {
+  return Math.round(exactDistanceMeters(lat1, lon1, lat2, lon2));
 }
 
 const BUSINESS_STOPWORDS = new Set([

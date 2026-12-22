@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { jsonOk } from '../lib/response';
+import { ValidationError } from '../lib/validation';
 import { handleRouteError, parseNumberParam, readJsonBody } from '../lib/routeHelpers';
 import { requireAdmin } from '../middleware/auth';
 import {
@@ -541,7 +542,13 @@ adminRoutes.post('/discovery/review-queue/resolve-matches', async (c) => {
     if (!config.enabled || config.dryRun || settings.globalPaused || settings.discoveryPaused || !settings.autoPublishEnabled) {
       return c.json({ ok: false, error: { code: 'PAUSED', message: 'Live discovery and automatic publishing must be enabled.' } }, 409);
     }
-    return jsonOk(c, await resolvePendingIdentities(c.env.DB));
+    const mode = c.req.query('mode');
+    const after = c.req.query('after') ?? '';
+    if ((mode !== undefined && mode !== 'merge' && mode !== 'all') || after.length > 160) {
+      throw new ValidationError('Invalid duplicate check options.');
+    }
+    const manual = mode ? { after, includeBranches: mode === 'all' } : undefined;
+    return jsonOk(c, await resolvePendingIdentities(c.env.DB, Date.now(), manual));
   } catch (err) {
     return handleRouteError(c, err);
   }
