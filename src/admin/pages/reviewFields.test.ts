@@ -33,6 +33,11 @@ test('keeps unit labels, street numbers and distinct website paths visible', () 
   assert.deepEqual(changedWords('12A Market Road','12 Market Road'),['','12A',' Market Road']);
   assert.equal(distanceLabel(null),'Distance unknown');
   assert.equal(distanceLabel(0),'Less than 1 m apart');
+  assert.equal(distanceLabel(0.7),'Less than 1 m apart');
+  assert.equal(distanceLabel(100),'100 m apart');
+  assert.equal(distanceLabel(100.001),'Just over 100 m apart');
+  assert.equal(distanceLabel(100.49),'Just over 100 m apart');
+  assert.equal(distanceLabel(100.5),'101 m apart');
   assert.equal(distanceLabel(230),'230 m apart');
   assert.equal(distanceLabel(1700),'1.7 km apart');
 });

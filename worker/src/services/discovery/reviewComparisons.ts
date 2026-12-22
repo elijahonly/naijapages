@@ -1,4 +1,4 @@
-import { haversineDistanceMeters } from './deduplication';
+import { exactDistanceMeters } from './deduplication';
 import { listingPoint } from './listingPoint';
 
 type Row = Record<string, unknown>;
@@ -41,7 +41,7 @@ export function reviewMatches(candidate: ReviewListing, rows: Row[], snapshot: u
       score: Number(row.match_score), classification: String(row.decision),
       resolution: String(row.resolution_status), published,
       canMerge: published && row.resolution_status === 'open' && row.decision !== 'distinct_branch',
-      distanceMeters: a && b ? haversineDistanceMeters(a.latitude,a.longitude,b.latitude,b.longitude) : null,
+      distanceMeters: a && b ? exactDistanceMeters(a.latitude,a.longitude,b.latitude,b.longitude) : null,
       reason: nullable(row.reason), listing,
     };
   });

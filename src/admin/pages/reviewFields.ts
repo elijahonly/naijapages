@@ -19,8 +19,10 @@ export function mapLink(listing: ReviewListing) {
 
 export function distanceLabel(metres?: number | null) {
   if (metres == null || !Number.isFinite(metres)) return 'Distance unknown';
-  if (metres === 0) return 'Less than 1 m apart';
-  return metres < 1000 ? `${metres} m apart` : `${(metres/1000).toFixed(1)} km apart`;
+  if (metres < 1) return 'Less than 1 m apart';
+  // A pair just outside the merge radius must never read as exactly 100 m.
+  if (metres > 100 + 1e-8 && metres < 100.5) return 'Just over 100 m apart';
+  return metres < 1000 ? `${Math.round(metres)} m apart` : `${(metres/1000).toFixed(1)} km apart`;
 }
 
 function phoneKey(number: string) {
