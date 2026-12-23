@@ -42,7 +42,7 @@ export default function MarketWatch(){
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="max-w-2xl">
         <h2 className="font-extrabold text-lg">Marketplace bot</h2>
-        <p className="text-sm text-slate-600 dark:text-slate-400">Checks one available source every 10 minutes. Only confirmed offers appear under Other websites. Seller accounts and member ads stay separate.</p>
+        <p className="text-sm text-slate-600 dark:text-slate-400">Checks one available source every 10 minutes. Confirmed offers appear alongside NaijaPages ads and link to the original website.</p>
       </div>
       <Btn onClick={reload} disabled={!!busy} icon={<RefreshCw size={14}/>}>Refresh</Btn>
     </div>

@@ -1,21 +1,11 @@
 import React, { useState, useMemo } from 'react';
-import { 
-  Search, 
-  Filter, 
-  MapPin, 
-  Plus, 
-  ShieldCheck, 
-  Sparkles, 
-  Tag, 
-  ArrowUpDown, 
-  RotateCcw,
-  AlertTriangle,
-  ChevronRight,
-  TrendingUp,
-  SlidersHorizontal,
-  X
-} from 'lucide-react';
-import { MarketplaceItem, MarketplaceCategory, MarketplaceCondition, Business } from '../types';
+import { Search, ShieldCheck, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
+import type { MarketplaceItem, MarketplaceCategory } from '../types';
+import { combineListings, memberResults } from '../data/marketplaceFeed';
+import type { MarketSort } from '../data/marketFilters';
+import { useMarketLinks } from '../services/useMarketLinks';
+import { MarketLinkCard } from './MarketLinks';
+import { Button } from './ui/Button';
 import { MARKETPLACE_CATEGORIES, MARKETPLACE_SAFETY_TIPS } from '../data/marketplaceData';
 import { STATES_DATA } from '../data/nigeriaData';
 import { MarketplaceCard } from './MarketplaceCard';
@@ -24,7 +14,7 @@ import { FEATURED_AD_COUNT } from '../lib/config';
 
 interface MarketplaceViewProps {
   items: MarketplaceItem[];
-  businesses: Business[];
+  ready: boolean;
   onSelectItem: (item: MarketplaceItem) => void;
   onOpenPostAd: () => void;
   onOpenSellerBusiness?: (businessId: string) => void;
@@ -34,7 +24,7 @@ interface MarketplaceViewProps {
 
 export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   items,
-  businesses,
+  ready,
   onSelectItem,
   onOpenPostAd,
   onOpenSellerBusiness,
@@ -46,7 +36,8 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   const [selectedState, setSelectedState] = useState(selectedStateFilter);
   const [selectedCondition, setSelectedCondition] = useState<string>('All');
   const [priceRange, setPriceRange] = useState<string>('all');
-  const [sortBy, setSortBy] = useState<'featured' | 'priceAsc' | 'priceDesc' | 'views'>('featured');
+  const [sortBy, setSortBy] = useState<MarketSort>('featured');
+  const [showFilters, setShowFilters] = useState(false);
   const [showSafetyModal, setShowSafetyModal] = useState(false);
 
   // "TOP" ads rotate daily: a random selection of live ads, the same for every visitor until midnight (WAT).
@@ -56,66 +47,15 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
     return items.map((i) => (topIds.has(i.id) === !!i.featured ? i : { ...i, featured: topIds.has(i.id) }));
   }, [items, today]);
 
-  // Filtered Items logic
-  const filteredItems = useMemo(() => {
-    return displayItems.filter((item) => {
-      // Category filter
-      if (selectedCategory !== 'All' && item.category !== selectedCategory) {
-        return false;
-      }
-
-      // State filter
-      if (selectedState) {
-        const sel = selectedState.toLowerCase();
-        const itemSt = item.state.toLowerCase();
-        const isFctMatch = (sel === 'fct' || sel === 'abuja') && (itemSt === 'fct' || itemSt === 'abuja');
-        const isRiversMatch = (sel === 'rivers' || sel === 'port harcourt') && (itemSt === 'rivers' || itemSt === 'port harcourt');
-        const isOyoMatch = (sel === 'oyo' || sel === 'ibadan') && (itemSt === 'oyo' || itemSt === 'ibadan');
-        if (!isFctMatch && !isRiversMatch && !isOyoMatch && sel !== itemSt) {
-          return false;
-        }
-      }
-
-      // Condition filter
-      if (selectedCondition !== 'All' && item.condition !== selectedCondition) {
-        return false;
-      }
-
-      // Price range
-      if (priceRange === 'under100k' && item.price >= 100000) return false;
-      if (priceRange === '100k-500k' && (item.price < 100000 || item.price > 500000)) return false;
-      if (priceRange === '500k-2m' && (item.price < 500000 || item.price > 2000000)) return false;
-      if (priceRange === 'over2m' && item.price <= 2000000) return false;
-
-      // Search term
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
-        const matchTitle = item.title.toLowerCase().includes(q);
-        const matchDesc = item.description.toLowerCase().includes(q);
-        const matchBiz = item.businessName.toLowerCase().includes(q);
-        const matchLocation = item.state.toLowerCase().includes(q) || (item.locationHub && item.locationHub.toLowerCase().includes(q));
-        const matchCat = item.category.toLowerCase().includes(q);
-        if (!matchTitle && !matchDesc && !matchBiz && !matchLocation && !matchCat) {
-          return false;
-        }
-      }
-
-      return true;
-    }).sort((a, b) => {
-      if (sortBy === 'featured') {
-        // Today's TOP picks first, then the newest member ads, then everything else by popularity.
-        if (a.featured && !b.featured) return -1;
-        if (!a.featured && b.featured) return 1;
-        const byNewest = (b.createdAt ?? 0) - (a.createdAt ?? 0);
-        if (byNewest !== 0) return byNewest;
-        return b.viewsCount - a.viewsCount;
-      }
-      if (sortBy === 'priceAsc') return a.price - b.price;
-      if (sortBy === 'priceDesc') return b.price - a.price;
-      if (sortBy === 'views') return b.viewsCount - a.viewsCount;
-      return 0;
-    });
-  }, [displayItems, selectedCategory, selectedState, selectedCondition, priceRange, searchTerm, sortBy]);
+  const filters = useMemo(() => ({
+    q: searchTerm, category: selectedCategory, state: selectedState,
+    condition: selectedCondition, price: priceRange, sort: sortBy,
+  }), [searchTerm, selectedCategory, selectedState, selectedCondition, priceRange, sortBy]);
+  const web = useMarketLinks(filters);
+  const local = useMemo(() => memberResults(displayItems, filters), [displayItems, filters]);
+  const results = useMemo(() => combineListings(local, web.items, sortBy), [local, web.items, sortBy]);
+  const total = local.length + web.total;
+  const loading = web.loading || !ready;
 
   const resetFilters = () => {
     setSearchTerm('');
@@ -129,22 +69,22 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   const hasActiveFilters = searchTerm || selectedCategory !== 'All' || selectedState || selectedCondition !== 'All' || priceRange !== 'all';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-ink-600 dark:text-ink-300">Buy and sell directly with members across Nigeria.</p>
+        <p className="flex-1 text-xs text-ink-600 sm:text-sm dark:text-ink-300">Confirm the price and availability before paying.</p>
         <button
           type="button"
           onClick={() => setShowSafetyModal(true)}
-          className="inline-flex h-10 items-center gap-2 rounded-full px-4 text-sm font-semibold text-ink-800 ring-1 ring-inset ring-ink-200 transition-colors hover:bg-ink-100 dark:text-ink-100 dark:ring-ink-700 dark:hover:bg-ink-800"
+          className="inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-xs sm:px-4 sm:text-sm font-semibold text-ink-800 ring-1 ring-inset ring-ink-200 transition-colors hover:bg-ink-100 dark:text-ink-100 dark:ring-ink-700 dark:hover:bg-ink-800"
         >
           <ShieldCheck className="h-4 w-4 text-jade-600" aria-hidden="true" />
-          Safety guidelines
+          Safety tips
         </button>
       </div>
 
       {/* Categories Bar */}
       <div>
-        <div role="group" aria-label="Category" className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+        <div role="group" aria-label="Category" className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none lg:flex-wrap">
           {MARKETPLACE_CATEGORIES.map((cat) => {
             const isActive = selectedCategory === cat.key;
             return (
@@ -153,7 +93,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                 type="button"
                 aria-pressed={isActive}
                 onClick={() => setSelectedCategory(cat.key)}
-                className={`inline-flex h-9 shrink-0 items-center rounded-full px-4 text-sm font-medium whitespace-nowrap transition-colors ${
+                className={`inline-flex h-9 shrink-0 items-center rounded-full px-3 text-[13px] font-medium whitespace-nowrap transition-colors ${
                   isActive
                     ? 'bg-ink-900 text-white dark:bg-ivory dark:text-ink-950'
                     : 'bg-white text-ink-700 ring-1 ring-inset ring-ink-200 hover:ring-ink-300 dark:bg-ink-900 dark:text-ink-200 dark:ring-ink-700'
@@ -167,7 +107,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       </div>
 
       {/* Search & Filter Controls */}
-      <div className="bg-white dark:bg-slate-900 rounded-xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+      <div className="bg-white dark:bg-slate-900 rounded-xl p-3 sm:p-4 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
         {/* Search Input */}
         <div className="relative">
           <Search className="w-4 h-4 absolute left-3.5 top-3 text-slate-400" />
@@ -175,11 +115,14 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search iPhone 15 Pro, Toyota Camry, Solar Inverter, Agbada, Rice bags..."
-            className="w-full pl-10 pr-4 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-white outline-none focus:border-emerald-500 transition-colors"
+            aria-label="Search marketplace"
+            maxLength={80}
+            placeholder="Search by product, seller, area or website"
+            className="w-full pl-10 pr-9 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-white outline-none focus:border-emerald-500 transition-colors"
           />
           {searchTerm && (
             <button
+              aria-label="Clear search"
               onClick={() => setSearchTerm('')}
               className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
             >
@@ -189,7 +132,10 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
         </div>
 
         {/* Filter Dropdowns Row */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+        <div
+          id="market-filters"
+          className={(showFilters ? 'grid' : 'hidden') + ' grid-cols-2 gap-2.5 text-xs sm:grid sm:grid-cols-4'}
+        >
           {/* State Filter */}
           <div>
             <label htmlFor="mp-state" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
@@ -201,7 +147,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
               onChange={(e) => setSelectedState(e.target.value)}
               className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-slate-800 dark:text-slate-200 outline-none font-medium cursor-pointer"
             >
-              <option value="">All Nigeria (36 States + FCT)</option>
+              <option value="">All Nigeria</option>
               {STATES_DATA.map((st) => (
                 <option key={st.key} value={st.name}>{st.name}</option>
               ))}
@@ -254,10 +200,10 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
             <select
               id="mp-sort"
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
+              onChange={(e) => setSortBy(e.target.value as MarketSort)}
               className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-slate-800 dark:text-slate-200 outline-none font-medium cursor-pointer"
             >
-              <option value="featured">Featured / Recommended</option>
+              <option value="featured">Recommended</option>
               <option value="priceAsc">Price: Low to High</option>
               <option value="priceDesc">Price: High to Low</option>
               <option value="views">Most Viewed</option>
@@ -277,7 +223,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
               )}
               {selectedState && (
                 <span className="bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-200 px-2 py-0.5 rounded-md font-bold">
-                  {selectedState} State
+                  {selectedState}
                 </span>
               )}
               {selectedCondition !== 'All' && (
@@ -304,89 +250,67 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       </div>
 
       {/* Results Count Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-            {selectedCategory === 'All' ? 'All Marketplace Listings' : selectedCategory}
+            {selectedCategory === 'All' ? 'All listings' : selectedCategory}
           </h2>
-          <span className="text-xs font-bold bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded-full">
-            {filteredItems.length} ads
+          <span className="shrink-0 text-xs font-bold bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded-full">
+            {loading && !web.items.length ? '…' : total.toLocaleString('en-NG')}
           </span>
         </div>
 
         <button
-          onClick={onOpenPostAd}
-          className="sm:hidden flex items-center gap-1 text-xs font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-800"
+          type="button"
+          aria-controls="market-filters"
+          aria-expanded={showFilters}
+          onClick={() => setShowFilters(open => !open)}
+          className="flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-ink-800 ring-1 ring-inset ring-ink-200 sm:hidden dark:text-ink-100 dark:ring-ink-700"
         >
-          <Plus className="w-3.5 h-3.5" />
-          <span>Sell</span>
+          <SlidersHorizontal size={15} aria-hidden="true" />
+          {showFilters ? 'Hide filters' : 'Filter & sort'}
         </button>
       </div>
 
-      {/* Items Grid */}
-      {filteredItems.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border-2 border-dashed border-slate-200 dark:border-slate-800 p-8 sm:p-12 text-center max-w-lg mx-auto space-y-4">
-          <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-950 text-amber-600 flex items-center justify-center mx-auto text-xl">
-            🛍️
-          </div>
-          {items.length === 0 ? (
-            <>
-              <div>
-                <h3 className="font-bold text-base text-slate-900 dark:text-white">
-                  No marketplace listings yet
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  All ads on NaijaPages Marketplace are posted by registered members. Be the first to post an item for sale.
-                </p>
-              </div>
-              <div className="flex items-center justify-center gap-2 pt-2">
-                <button
-                  onClick={onOpenPostAd}
-                  className="text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-4 py-2.5 rounded-lg shadow-sm cursor-pointer"
-                >
-                  Post Free Ad
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              <div>
-                <h3 className="font-bold text-base text-slate-900 dark:text-white">
-                  No marketplace items match your search
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Try clearing filters or be the first seller to list an item in this category or location.
-                </p>
-              </div>
-              <div className="flex items-center justify-center gap-2 pt-2">
-                <button
-                  onClick={resetFilters}
-                  className="text-xs font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 px-3.5 py-2 rounded-lg cursor-pointer"
-                >
-                  Reset Filters
-                </button>
-                <button
-                  onClick={onOpenPostAd}
-                  className="text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-4 py-2 rounded-lg shadow-sm cursor-pointer"
-                >
-                  Post an Ad for This
-                </button>
-              </div>
-            </>
-          )}
+      {selectedCondition !== 'All' && (
+        <p className="text-sm text-ink-600 dark:text-ink-300">Showing only listings that specify this condition.</p>
+      )}
+      {web.failed && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
+          Some offers couldn’t load. You can still browse the available listings.
+          <Button size="sm" variant="outline" onClick={web.retry}>Retry</Button>
         </div>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-          {filteredItems.map((item) => (
+      )}
+      {results.length > 0 && (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+          {results.slice(0, web.limit).map(entry => entry.kind === 'web' ? (
+            <MarketLinkCard key={'web-' + entry.item.id} item={entry.item} />
+          ) : (
             <MarketplaceCard
-              key={item.id}
-              item={item}
+              key={'member-' + entry.item.id}
+              item={entry.item}
               onSelect={onSelectItem}
               onOpenSellerBusiness={onOpenSellerBusiness}
             />
           ))}
         </div>
       )}
+      {loading ? (
+        <p role="status" className="text-center text-sm text-ink-500 dark:text-ink-300">Loading listings…</p>
+      ) : !web.failed && !results.length ? (
+        <div className="rounded-2xl border border-dashed border-ink-200 p-8 text-center dark:border-ink-700">
+          <h3 className="mb-4 font-semibold text-ink-900 dark:text-white">
+            {hasActiveFilters ? 'No listings match your search' : 'No marketplace listings yet'}
+          </h3>
+          {hasActiveFilters
+            ? <Button variant="outline" onClick={resetFilters}>Clear filters</Button>
+            : <Button onClick={onOpenPostAd}>Post a free ad</Button>}
+        </div>
+      ) : (!web.failed && web.more) || results.length > web.limit ? (
+        <div className="flex justify-center">
+          <Button variant="outline" onClick={web.loadMore}>Show more listings</Button>
+        </div>
+      ) : null}
 
       {/* Safety Modal Popup */}
       {showSafetyModal && (

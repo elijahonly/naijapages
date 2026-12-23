@@ -105,6 +105,7 @@ export const MarketplaceCard: React.FC<MarketplaceCardProps> = ({
       {/* Content Area */}
       <div className="p-3.5 flex-1 flex flex-col justify-between">
         <div>
+          <p className="mb-1 text-xs font-semibold text-slate-600 dark:text-slate-300">NaijaPages</p>
           {/* Price & Negotiable Badge */}
           <div className="flex items-baseline justify-between gap-2 mb-1.5">
             <div className="text-base sm:text-lg font-black text-emerald-600 dark:text-emerald-400">

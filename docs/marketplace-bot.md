@@ -2,7 +2,9 @@
 
 On [Marketplace in Admin](https://naijapages.com.ng/#/admin/marketplace), choose **Marketplace bot**. **Check now** runs one eligible batch. The source card shows the result, the last run time and the earliest next run. Refresh to see new results. **Pause** stops future checks on that source, including writes from a run in progress. **Hide** immediately removes an individual link from the public view and persists across checks. **Restore** returns it to normal eligibility. The global pause in Business Intelligence also stops marketplace checks.
 
-Visitors can search [Other websites](https://naijapages.com.ng/marketplace?source=web) by product, source or area. A link opens the original website. Last seen means the listing was online at the time of the check. It does not guarantee the seller's identity, inventory or price. Member ads keep their own records, controls and search.
+The [marketplace](https://naijapages.com.ng/marketplace) and homepage show NaijaPages ads alongside recently checked offers from other sites. Visitors can search by product, seller, area or website. A state or condition filter leaves out listings where that detail is unknown. Unpriced offers sort last in both price orders and stay out of price ranges.
+
+Member ads keep their own records, contact options and controls. External links open the original website. The last seen time indicates when the listing was online. It does not guarantee the seller's identity, inventory or price.
 
 ## Scheduling and verification
 

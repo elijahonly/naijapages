@@ -19,6 +19,7 @@ marketplaceRoutes.get('/links', async c => {
     return jsonOk(c, await marketLinks(c.env, {
       query:c.req.query('q'), category:c.req.query('category'), source:c.req.query('source'),
       page:parseNumberParam(c.req.query('page')),
+      view:c.req.query('view'), state:c.req.query('state'), price:c.req.query('price'), sort:c.req.query('sort'),
     }));
   } catch (err) { return handleRouteError(c,err); }
 });
