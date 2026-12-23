@@ -1,20 +1,9 @@
 import {
   ArrowRight,
   ArrowUpRight,
-  Building2,
-  Car,
-  Factory,
   MapPin,
   Plus,
-  Shirt,
   ShoppingBag,
-  Smartphone,
-  Sofa,
-  Tag,
-  Tv,
-  Wheat,
-  Wrench,
-  type LucideIcon,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useData } from '../../context/DataContext';
@@ -24,28 +13,17 @@ import { cn } from '../../lib/cn';
 import { formatStateLabel } from '../../lib/format';
 import { paths } from '../../lib/router';
 import { timeAgo } from '../../services/content';
-import type { MarketplaceCategory, MarketplaceItem } from '../../types';
+import { MarketLinkCard, marketIcon } from '../MarketLinks';
+import { useMarketLinks } from '../../services/useMarketLinks';
+import { combineListings } from '../../data/marketplaceFeed';
+import type { MarketplaceItem } from '../../types';
 import { Button, ButtonLink } from '../ui/Button';
 import { Container } from '../ui/Container';
 import { Link } from '../ui/Link';
 import { SectionHeading } from '../ui/SectionHeading';
 
-/** One line icon per marketplace category, in the same family as the directory's. */
-const MARKET_ICONS: Record<MarketplaceCategory, LucideIcon> = {
-  'Phones & Tablets': Smartphone,
-  Vehicles: Car,
-  'Electronics & Appliances': Tv,
-  'Fashion & Beauty': Shirt,
-  'Home, Furniture & Living': Sofa,
-  'Real Estate': Building2,
-  'Agriculture & Food': Wheat,
-  'Commercial & Industrial': Factory,
-  Services: Wrench,
-};
-const marketIcon = (key: string): LucideIcon => MARKET_ICONS[key as MarketplaceCategory] ?? Tag;
-
 const CATEGORIES = MARKETPLACE_CATEGORIES.filter((c) => c.key !== 'All');
-/** Ads are shown in whole rows of four (two on tablets): 4 or 8 of the newest. Fewer than four end with an invitation. */
+/** Ads are shown in whole rows of four (two on tablets): 4 or 8 marketplace picks. Fewer than four end with an invitation. */
 const ROW = 4;
 /** With 1, 2 or 3 ads, how wide the invitation to sell is, so it finishes the row. */
 const INVITE_SPAN: Record<number, string> = { 1: 'sm:col-span-1 lg:col-span-3', 2: 'sm:col-span-2 lg:col-span-2', 3: 'sm:col-span-1 lg:col-span-1' };
@@ -83,6 +61,7 @@ function AdCard({ item, onOpen }: { item: MarketplaceItem; onOpen: (item: Market
         )}
       </div>
       <div className="flex flex-1 flex-col p-4 sm:p-5">
+        <p className="mb-2 text-xs font-semibold text-ink-600 dark:text-ink-300">NaijaPages</p>
         <p className="flex items-baseline gap-2">
           <span className="type-subtitle text-[1.45rem] leading-none text-ink-950 dark:text-white">{naira.format(item.price)}</span>
           {item.isNegotiable && <span className="text-xs font-semibold text-ink-500 dark:text-ink-300">Negotiable</span>}
@@ -119,24 +98,23 @@ function SellCard({ onPost }: { onPost: () => void }) {
   );
 }
 
-/**
- * The marketplace, after the business categories: what can be bought and sold, how much of each is on offer
- * now, and the newest real ads. Nothing here is invented. With no ads yet, the section says so and invites the first one.
- */
 export function MarketplaceShowcase() {
   const { marketplaceItems, ready, error } = useData();
   const ui = useUi();
 
+  const web = useMarketLinks();
   const live = useMemo(() => marketplaceItems.filter((i) => !i.status || i.status === 'active'), [marketplaceItems]);
+  const total = live.length + web.total;
   const counts = useMemo(() => {
-    const m = new Map<string, number>();
+    const m = new Map(Object.entries(web.counts));
     for (const i of live) m.set(i.category, (m.get(i.category) ?? 0) + 1);
     return m;
-  }, [live]);
+  }, [live, web.counts]);
   const latest = useMemo(() => {
-    const shown = live.length >= ROW * 2 ? ROW * 2 : live.length >= ROW ? ROW : live.length;
-    return [...live].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)).slice(0, shown);
-  }, [live]);
+    const available = combineListings(live, web.items, 'featured');
+    const shown = available.length >= ROW * 2 ? ROW * 2 : available.length >= ROW ? ROW : available.length;
+    return available.slice(0, shown);
+  }, [live, web.items]);
   const hasAds = latest.length > 0;
 
   return (
@@ -153,7 +131,7 @@ export function MarketplaceShowcase() {
             </span>
           }
           title="Buy and sell across Nigeria"
-          description="Phones, cars, fashion, property and more, from people and businesses in every state. Posting is free, and you deal with the seller directly."
+          description="Browse NaijaPages ads alongside offers from other marketplaces, or post your own ad for free."
           action={
             <div className="flex flex-wrap gap-3 sm:flex-col sm:items-end lg:flex-row">
               <ButtonLink to={paths.marketplace} variant="primary" size="lg" trailing={<ArrowRight className="h-4 w-4" aria-hidden="true" />}>
@@ -197,7 +175,7 @@ export function MarketplaceShowcase() {
           })}
         </ul>
 
-        {!ready ? (
+        {!ready || (web.loading && !hasAds) ? (
           <div aria-hidden="true" className="mt-14 grid grid-cols-1 gap-5 sm:mt-16 sm:grid-cols-2 lg:grid-cols-4">
             {Array.from({ length: 4 }, (_, i) => (
               <div key={i} className={i > 0 ? 'hidden sm:block' : undefined}>
@@ -209,29 +187,31 @@ export function MarketplaceShowcase() {
           </div>
         ) : hasAds ? (
           <div className="mt-14 sm:mt-16">
-            <div className="flex items-end justify-between gap-4">
-              <h3 className="type-subtitle text-[1.75rem] leading-tight text-ink-950 dark:text-white">Just listed</h3>
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <h3 className="type-subtitle text-[1.45rem] leading-tight text-ink-950 sm:text-[1.75rem] dark:text-white">Marketplace picks</h3>
               <Link
                 to={paths.marketplace}
                 className="shrink-0 text-sm font-semibold text-ink-900 underline decoration-ink-300 underline-offset-[6px] transition hover:decoration-jade-600 dark:text-white"
               >
-                {live.length > latest.length ? `See all ${live.length.toLocaleString('en-NG')} ads` : 'Go to the marketplace'}
+                {total > latest.length ? `See all ${total.toLocaleString('en-NG')} listings` : 'Go to the marketplace'}
               </Link>
             </div>
-            <ul className="scrollbar-none -mx-5 mt-6 flex snap-x snap-mandatory gap-4 overflow-x-auto px-5 pb-2 sm:mx-0 sm:grid sm:grid-cols-2 sm:gap-5 sm:overflow-visible sm:px-0 lg:grid-cols-4">
-              {latest.map((item) => (
-                <li key={item.id} className="flex min-w-0">
-                  <AdCard item={item} onOpen={ui.openProduct} />
+            <ul className="scrollbar-none -mx-5 mt-6 flex scroll-px-5 snap-x snap-mandatory gap-4 overflow-x-auto px-5 pb-2 sm:mx-0 sm:grid sm:grid-cols-2 sm:gap-5 sm:overflow-visible sm:px-0 lg:grid-cols-4">
+              {latest.map(entry => (
+                <li key={entry.kind + '-' + entry.item.id} className="flex min-w-0 shrink-0">
+                  {entry.kind === 'member'
+                    ? <AdCard item={entry.item} onOpen={ui.openProduct} />
+                    : <MarketLinkCard item={entry.item} preview />}
                 </li>
               ))}
               {latest.length < ROW && (
-                <li className={cn('flex min-w-0', INVITE_SPAN[latest.length])}>
+                <li className={cn('flex min-w-0 shrink-0', INVITE_SPAN[latest.length])}>
                   <SellCard onPost={ui.openPostAd} />
                 </li>
               )}
             </ul>
           </div>
-        ) : error ? null : (
+        ) : error || web.failed ? null : (
           <div className="surface-dark relative isolate mt-12 overflow-hidden rounded-[2rem] bg-ink-950 px-6 py-10 text-ivory sm:mt-14 sm:rounded-[2.5rem] sm:px-12 sm:py-14">
             <div aria-hidden="true" className="absolute inset-0 -z-10">
               <div className="absolute inset-0 bg-[radial-gradient(70%_120%_at_0%_100%,#1d2962_0%,#0a1022_70%)]" />

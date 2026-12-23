@@ -1,3 +1,4 @@
+import { MARKET_PAGE_SIZE, MARKET_PREVIEW_SIZE, marketAreas, marketState, priceBounds } from '../../../../src/data/marketFilters';
 import { ValidationError } from '../../lib/validation';
 import type { AuthSessionUser, Bindings } from '../../types';
 import { connection, discoverLinks, hour, pageStatus, request, robotRules, secureUrl, SourceError, sources, type Fetch } from './sources';
@@ -159,20 +160,66 @@ export async function marketOverview(env:Bindings) {
   })};
 }
 
-export async function marketLinks(env:Bindings,params:{query?:string;source?:string;page?:number;category?:string},admin=false) {
+interface LinkQuery {
+  query?: string;
+  source?: string;
+  page?: number;
+  category?: string;
+  view?: string;
+  state?: string;
+  price?: string;
+  sort?: string;
+}
+
+export async function marketLinks(env: Bindings, params: LinkQuery, admin = false) {
   const page=Math.min(1000,Math.max(1,Math.floor(params.page||1)));
   const ids=sources.filter(s=>['index','feed'].includes(connection(s,env).mode)).map(s=>s.id);
   const conditions=admin?['1=1']:[live,'source IN (SELECT value FROM json_each(?))'];
   const args:(string|number)[]=admin?[]:[Date.now()-3*day,JSON.stringify(ids)];
   if(params.source) {conditions.push('source=?');args.push(params.source);}
   if(params.category){conditions.push('category=?');args.push(params.category);}
-  if(params.query?.trim()){
-    conditions.push("instr(lower(title||' '||coalesce(area,'')||' '||category||' '||source),lower(?))>0");
-    args.push(params.query.trim().slice(0,80));
+  const areaMatch = "replace(replace(lower(trim(area)),'-',' '),' state','') IN (SELECT value FROM json_each(?))";
+  if (params.state) {
+    conditions.push(areaMatch);
+    args.push(JSON.stringify(marketAreas(params.state)));
   }
-  const result=await env.DB.prepare('SELECT id,source,url,title,category,area,price,last_seen AS seen,status,hidden FROM market_links WHERE '+
-    conditions.join(' AND ')+' ORDER BY last_seen DESC,id LIMIT 13 OFFSET ?').bind(...args,(page-1)*12).all();
-  return {items:result.results.slice(0,12).map(r=>({...r,provider:sources.find(s=>s.id===r.source)?.name})),more:result.results.length>12};
+  const { min, max } = priceBounds(params.price);
+  if (min !== undefined) { conditions.push('price >= ?'); args.push(min); }
+  if (max !== undefined) { conditions.push('price <= ?'); args.push(max); }
+  const term = params.query?.trim().slice(0, 80).toLowerCase();
+  if (term) {
+    const matches = ["instr(lower(title||' '||coalesce(area,'')||' '||category||' '||source),?)>0"];
+    args.push(term);
+    const providers = sources.filter(s => s.name.toLowerCase().includes(term)).map(s => s.id);
+    if (providers.length) {
+      matches.push('source IN (SELECT value FROM json_each(?))');
+      args.push(JSON.stringify(providers));
+    }
+    if (marketState(term).toLowerCase() === term) {
+      matches.push(areaMatch);
+      args.push(JSON.stringify(marketAreas(term)));
+    }
+    conditions.push('(' + matches.join(' OR ') + ')');
+  }
+  const preview = !admin && params.view === 'preview';
+  const grid = !admin && params.view === 'grid';
+  const size = preview ? MARKET_PREVIEW_SIZE : grid ? MARKET_PAGE_SIZE : 12;
+  const order = params.sort === 'priceAsc' ? 'price IS NULL, price ASC, '
+    : params.sort === 'priceDesc' ? 'price IS NULL, price DESC, ' : '';
+  const where = ' FROM market_links WHERE ' + conditions.join(' AND ');
+  const select = env.DB.prepare('SELECT id,source,url,title,category,area,price,last_seen AS seen,status,hidden' +
+    where + ' ORDER BY ' + order + 'last_seen DESC,id LIMIT ? OFFSET ?').bind(...args, size + 1, (page - 1) * size);
+  // The homepage needs totals for the category tiles without downloading the full catalogue.
+  const statements = [select];
+  if (page === 1 && (grid || preview)) {
+    statements.push(env.DB.prepare('SELECT category, count(*) AS total' + where + ' GROUP BY category').bind(...args));
+  }
+  const [result, totals] = await env.DB.batch<Record<string, unknown>>(statements);
+  return {
+    items: result.results.slice(0, size).map(r => ({ ...r, provider: sources.find(s => s.id === r.source)?.name })),
+    more: result.results.length > size,
+    counts: totals && Object.fromEntries(totals.results.map(r => [String(r.category), Number(r.total)])),
+  };
 }
 
 export async function moderateMarket(env:Bindings,admin:AuthSessionUser,body:Record<string,unknown>) {

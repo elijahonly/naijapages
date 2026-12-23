@@ -2212,3 +2212,42 @@ test('market feed advances only on valid snapshots and handles withdrawals, pric
     assert.equal((await marketOverview(env)).sources.find(s=>s.id==='jumia')?.ended,2);
   } finally {await ctx.dispose();}
 });
+
+test('marketplace preview and grid count only public offers and filter before paging', async () => {
+  const ctx = await setupE2ED1({ MARKET_WATCH_ENABLED: 'true' });
+  const { env } = ctx;
+  const now = Date.now();
+  try {
+    const insert = env.DB.prepare("INSERT INTO market_links(id,source,url,title,category,area,price,status,hidden,created_at,last_seen,due) " +
+      "VALUES(?, 'jiji', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    await env.DB.batch(Array.from({ length: 31 }, (_, i) => insert.bind(
+      'link' + i, 'https://jiji.ng/ikeja/mobile-phones/example' + i + '.html',
+      i === 25 ? 'Last phone' : 'Offer ' + i, i === 26 ? 'Vehicles' : 'Phones & Tablets',
+      i === 25 ? 'Wuse Ii' : i === 26 ? null : 'Ikeja', i === 26 ? null : (i + 1) * 10000,
+      i === 28 ? 'ended' : i === 29 ? 'queued' : 'live', Number(i === 27), now, i === 30 ? now - 73 * hour : now - i, now,
+    )));
+    const preview = await marketLinks(env, { view: 'preview' });
+    assert.equal(preview.items.length, 8);
+    assert.deepEqual(preview.counts, { 'Phones & Tablets': 26, Vehicles: 1 });
+    const grid = { view: 'grid', sort: 'priceDesc' };
+    const first = await marketLinks(env, grid);
+    assert.deepEqual(first.counts, preview.counts);
+    assert.equal(first.items.length, 24);
+    assert.equal(first.items[0].price, 260000);
+    assert.equal(first.more, true);
+    const second = await marketLinks(env, { ...grid, page: 2 });
+    assert.equal(second.more, false);
+    assert.deepEqual(second.items.map(row => row.price), [20000, 10000, null]);
+    assert.equal(new Set([...first.items, ...second.items].map(row => row.id)).size, 27);
+    const lagos = await marketLinks(env, { view: 'grid', query: 'Jiji', state: 'Lagos', price: 'under100k', sort: 'priceAsc' });
+    assert.deepEqual(lagos.counts, { 'Phones & Tablets': 9 });
+    assert.equal(lagos.items[0].price, 10000);
+    assert.equal((await marketLinks(env, { view: 'grid', query: 'lagos' })).counts?.['Phones & Tablets'], 25);
+    const url = 'http://localhost:8787/api/v1/marketplace/links?view=grid&state=FCT&price=100k-500k&q=Last&category=Phones%20%26%20Tablets';
+    const response = await worker.fetch!(new Request(url), env, {} as ExecutionContext);
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json() as { data: { items: { id: string }[] } }).data.items.map(r => r.id), ['link25']);
+    assert.equal((await marketLinks(env, {})).items.length, 12);
+    assert.equal((await marketLinks(env, { view: 'grid' }, true)).items.length, 12);
+  } finally { await ctx.dispose(); }
+});
