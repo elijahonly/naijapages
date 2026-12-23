@@ -13,6 +13,7 @@ import {
   DISCOVERY_CRON,
   MONITORING_CRON,
 } from './services/discovery';
+import { runMarketWatch } from './services/market/watch';
 import { syncVerifiedDirectoryStep } from './services/seedSyncService';
 import type { AppEnv, Bindings, DiscoveryQueueMessage } from './types';
 
@@ -68,6 +69,10 @@ const worker: ExportedHandler<Bindings, DiscoveryQueueMessage> = {
   },
   async scheduled(controller, env, ctx) {
     const tasks: Promise<unknown>[] = [handleDiscoveryScheduled(controller, env, ctx)];
+    // Reuse the ten-minute clock. A marketplace outage cannot stop directory checks.
+    if (controller.cron === MONITORING_CRON) {
+      tasks.push(runMarketWatch(env).catch(() => console.warn('[market] Check failed. The lease will expire automatically.')));
+    }
     // Keep the existing daily directory sync at 01:00 UTC on the hourly clock.
     if (controller.cron !== MONITORING_CRON &&
         (controller.cron !== DISCOVERY_CRON || new Date(controller.scheduledTime).getUTCHours() === 1)) {

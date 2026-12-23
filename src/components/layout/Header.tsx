@@ -69,7 +69,7 @@ export function Header() {
           tone === 'onHero' ? 'surface-dark border-b border-white/10 bg-ink-950/45 text-white backdrop-blur-xl' : 'glass-light border-b border-ink-900/5 text-ink-900 dark:glass dark:border-white/10 dark:text-ivory',
         )}
       >
-        <div className="mx-auto flex h-[4.25rem] w-full max-w-[1240px] items-center gap-4 px-5 sm:px-8 lg:px-10">
+        <div className="mx-auto flex h-[4.25rem] w-full max-w-[1240px] items-center gap-2 px-3 min-[380px]:gap-4 min-[380px]:px-5 sm:px-8 lg:px-10">
           <Link to={paths.home} aria-label="NaijaPages, home" className="-ml-1 rounded-lg p-1">
             <Logo />
           </Link>
@@ -119,11 +119,11 @@ export function Header() {
               <Button
                 variant={overHero ? 'glass' : 'outline'}
                 size="sm"
-                className="px-3 sm:px-3.5"
+                className="max-[380px]:!px-2.5 px-3 sm:px-3.5" aria-label="Admin"
                 leading={<LayoutDashboard className="h-4 w-4" aria-hidden="true" />}
                 onClick={() => navigate(paths.admin())}
               >
-                Admin
+                <span className="max-[380px]:hidden">Admin</span>
               </Button>
             )}
 

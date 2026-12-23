@@ -6,7 +6,9 @@ import { useAdmin } from '../AdminContext';
 import { useRunner } from '../useRunner';
 import { Badge, Btn, Card, EmptyState, ErrorNote, PageHeader, SearchBox, Spinner, Tabs, shortDate, statusTone, useConfirm } from '../ui';
 
-type Tab = 'active' | 'pending' | 'removed' | 'all';
+import MarketWatch from './MarketWatch';
+
+type Tab = 'bot' | 'active' | 'pending' | 'removed' | 'all';
 
 const naira = (n: number) => `₦${n.toLocaleString('en-NG')}`;
 
@@ -116,7 +118,7 @@ export default function Marketplace() {
     <>
       <PageHeader
         title="Marketplace"
-        subtitle="Ads from members go live straight away unless you switch on “ads need approval” in Site settings. Remove anything that breaks the rules."
+        subtitle="Manage ads from members or open Marketplace bot to check listings from other websites."
         actions={<a href="#/admin/settings" className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline">Approval setting →</a>}
       />
       <Tabs<Tab>
@@ -127,9 +129,11 @@ export default function Marketplace() {
           { id: 'pending', label: 'Pending', count: counts.pending, alert: true },
           { id: 'removed', label: 'Removed', count: counts.removed },
           { id: 'all', label: 'All', count: data.length },
+          { id: 'bot', label: 'Marketplace bot' },
         ]}
       />
 
+      {tab==='bot'?<MarketWatch/>:<>
       <SearchBox value={term} onChange={setTerm} placeholder="Search title, seller, location or phone" className="mb-4 max-w-md" />
       {error && <ErrorNote>{error}</ErrorNote>}
       {loading ? (
@@ -145,6 +149,7 @@ export default function Marketplace() {
           ))}
         </div>
       )}
+      </>}
     </>
   );
 }

@@ -1,0 +1,188 @@
+import { ValidationError } from '../../lib/validation';
+import type { AuthSessionUser, Bindings } from '../../types';
+import { connection, discoverLinks, hour, pageStatus, request, robotRules, secureUrl, SourceError, sources, type Fetch } from './sources';
+import { readFeed } from './feed';
+
+type State = {id:string; paused:number; cursor:string; next_run:number; last_run:number|null; last_result:string|null; lease_until:number; failures:number};
+const day=24*hour;
+const notPaused="NOT EXISTS (SELECT 1 FROM discovery_bot_settings WHERE id='default' AND global_paused=1)";
+const eligible="paused=0 AND "+notPaused;
+const claimed='EXISTS (SELECT 1 FROM market_sources WHERE id=? AND lease=? AND '+eligible+')';
+const enabled=(env:Bindings)=>env.MARKET_WATCH_ENABLED==='true' && env.DISCOVERY_DRY_RUN!=='true';
+const live="hidden=0 AND status IN ('live','missing') AND last_seen>=?";
+const zero={found:0,checked:0,active:0,ended:0,uncertain:0};
+type Summary=typeof zero & {note:string};
+
+function cursorOf(row:State,mode:string) {
+  try {
+    const state=JSON.parse(row.cursor);
+    if(state.mode===mode) return {offset:String(state.offset||''),start:Number(state.start)||0};
+  } catch { /* First run. */ }
+  return {offset:'',start:0};
+}
+
+export async function runMarketWatch(env:Bindings,manual?:string,fetcher:Fetch=fetch,now=Date.now()) {
+  const {DB:db}=env;
+  if(!enabled(env)) {
+    if(manual) throw new ValidationError('Marketplace checks are disabled.',409);
+    return null;
+  }
+  const states=(await db.prepare('SELECT * FROM market_sources WHERE '+eligible+' AND lease_until<=? AND next_run<=? ORDER BY next_run,id')
+    .bind(now,now).all<State>()).results;
+  const row=states.find(s=>{
+    if(manual && s.id!==manual) return false;
+    const src=sources.find(x=>x.id===s.id);
+    return src && ['index','feed'].includes(connection(src,env).mode);
+  });
+  if(!row) {
+    if(manual) throw new ValidationError('Source paused, busy, awaiting a feed or still cooling down. Refresh and check its next run.',409);
+    return null;
+  }
+  const source=sources.find(s=>s.id===row.id)!;
+  const conn=connection(source,env);
+  const lease=crypto.randomUUID();
+  const claim=await db.prepare('UPDATE market_sources SET lease=?,lease_until=? WHERE id=? AND '+eligible+' AND lease_until<=? AND next_run<=?')
+    .bind(lease,now+3*60000,row.id,now,now).run();
+  if(!claim.meta.changes) return null;
+  const writes:D1PreparedStatement[]=[];
+  const summary:Summary={...zero,note:''};
+  let next=row.cursor,delay=20*60000,failed=false;
+  const push=(sql:string,...values:(number|string|null)[])=>writes.push(db.prepare(sql).bind(...values,row.id,lease));
+  try {
+    const {offset,start}=cursorOf(row,conn.mode);
+    if(conn.mode==='feed') {
+      const batch=await readFeed(source,conn,offset,fetcher);
+      const began=start||now;
+      next=batch.next?JSON.stringify({mode:'feed',start:began,offset:batch.next}):'';
+      delay=batch.next ? 10*60000 : 6*hour;
+      summary.checked=batch.items.length;
+      summary.ended=batch.items.filter(i=>i.ended).length;
+      summary.active=summary.checked-summary.ended;
+      push("INSERT INTO market_links(id,source,url,title,category,price,status,created_at,last_seen,last_checked,due) "+
+        "SELECT value->>'id',?,value->>'url',value->>'title',value->>'category',value->>'price',"+
+        "CASE WHEN value->>'ended' THEN 'ended' ELSE 'live' END,?,?,?,? FROM json_each(?) WHERE "+claimed+
+        " ON CONFLICT(id) DO UPDATE SET url=excluded.url,title=excluded.title,category=excluded.category,price=excluded.price,"+
+        "status=excluded.status,last_seen=excluded.last_seen,last_checked=excluded.last_checked,due=excluded.due,misses=0",
+        row.id,now,now,now,now+6*hour,JSON.stringify(batch.items));
+      if(!batch.next) push("UPDATE market_links SET misses=misses+1,status=CASE WHEN misses>=1 THEN 'ended' ELSE 'missing' END,last_checked=? "+
+        "WHERE source=? AND id LIKE '%:feed:%' AND status IN ('live','missing') AND last_seen<? AND last_checked<=? AND "+claimed,
+        now,row.id,began,now-6*hour);
+      summary.note=batch.next?'Feed page checked. More pages scheduled.':'Complete feed checked.';
+    } else if(conn.mode==='index') {
+      const index=Number(offset)||0;
+      const pages=source.pages!;
+      const rules=await request(fetcher,new URL('https://'+source.host+'/robots.txt'),256000);
+      const allowed=rules.status===404 ? ()=>true : robotRules(rules.body);
+      const get=async (url:URL)=>{
+        if(!allowed(url)) throw new SourceError('This path is restricted by robots.txt.',12*hour);
+        return request(fetcher,url,2_800_000);
+      };
+      // The queue stores only links and product facts. New discoveries never
+      // push due rechecks behind them, including when the catalogue is empty.
+      const due=(await db.prepare("SELECT id,url,misses,status FROM market_links WHERE source=? AND hidden=0 AND due<=? "+
+        "AND status!='ended' AND id NOT LIKE '%:feed:%' ORDER BY due,id LIMIT 4")
+        .bind(row.id,now).all<{id:string;url:string;misses:number;status:string}>()).results;
+      const candidates=new Map(due.map(r=>[r.id,r]));
+      if(due.length<4) {
+        const page=new URL(pages[index%pages.length],'https://'+source.host);
+        const result=await get(page);
+        const links=discoverLinks(source,result.body,allowed);
+        next=JSON.stringify({mode:'index',offset:String((index+1)%pages.length)});
+        if(links.length) {
+          const existing=await db.prepare('SELECT id FROM market_links WHERE id IN (SELECT value FROM json_each(?))')
+            .bind(JSON.stringify(links.map(l=>l.id))).all<{id:string}>();
+          const ids=new Set(existing.results.map(r=>r.id));
+          const fresh=links.filter(l=>!ids.has(l.id));
+          summary.found=fresh.length;
+          if(fresh.length) push("INSERT OR IGNORE INTO market_links(id,source,url,title,category,area,status,created_at,due) "+
+            "SELECT value->>'id',?,value->>'url',value->>'title',value->>'category',value->>'area','queued',?,? FROM json_each(?) WHERE "+
+            claimed,row.id,now,now,JSON.stringify(fresh));
+          for(const link of fresh.slice(0,4-due.length)) candidates.set(link.id,{...link,misses:0,status:'queued'});
+          summary.note='Checked '+page.pathname+' for listing links.';
+        } else summary.note='No usable listing links at '+page.pathname+'. The source may require a feed.';
+      } else summary.note='Checked saved links first. Discovery will resume as the queue clears.';
+      for(const item of candidates.values()) {
+        const url=secureUrl(item.url,source.host);
+        if(!url || !allowed(url)) {
+          push('UPDATE market_links SET due=? WHERE id=? AND '+claimed,now+day,item.id);
+          summary.uncertain++; continue;
+        }
+        const page=await get(url).catch(err=>{
+          // A permanently broken individual URL must not starve other due offers.
+          push('UPDATE market_links SET last_checked=?,due=? WHERE id=? AND '+claimed,now,now+hour,item.id);
+          summary.uncertain++;
+          throw err;
+        });
+        const status=pageStatus(source,url.href,page.status,page.body);
+        summary.checked++;
+        if(!status) {
+          summary.uncertain++;
+          push('UPDATE market_links SET last_checked=?,due=? WHERE id=? AND '+claimed,now,now+(item.status==='queued'?day:6*hour),item.id);
+        } else if(status.state==='live') {
+          summary.active++;
+          push("UPDATE market_links SET status='live',price=?,last_seen=?,last_checked=?,due=?,misses=0 WHERE id=? AND "+claimed,
+            status.price,now,now,now+day,item.id);
+        } else {
+          const gone=status.state==='ended' || item.misses>=1;
+          if(gone) summary.ended++; else summary.uncertain++;
+          push("UPDATE market_links SET status=?,misses=misses+1,last_checked=?,due=? WHERE id=? AND "+claimed,
+            gone?'ended':item.status==='queued'?'queued':'missing',now,now+6*hour,item.id);
+        }
+      }
+    }
+  } catch(err) {
+    // Do not advance a failed feed or mark listings sold on network errors.
+    // Keep completed page checks to avoid retrying the same working links.
+    failed=true;
+    delay=Math.max(err instanceof SourceError?err.delay:hour,Math.min(12,2**Math.min(row.failures,4))*hour);
+    summary.note=err instanceof SourceError?err.message:'Unexpected response. Check the source configuration.';
+  }
+  const release=db.prepare("UPDATE market_sources SET cursor=?,last_run=?,last_result=?,failures=?,next_run=?,lease=NULL,lease_until=0 "+
+    'WHERE id=? AND lease=? AND '+eligible).bind(next,now,JSON.stringify(summary),failed?row.failures+1:0,now+delay,row.id,lease);
+  const results=await db.batch([...writes,release]);
+  if(!results.at(-1)?.meta.changes) return null;
+  return {source:source.name,...summary};
+}
+
+export async function marketOverview(env:Bindings) {
+  const [{results:rows},{results:counts},{results:pause}]=await env.DB.batch<Record<string,unknown>>([
+    env.DB.prepare('SELECT * FROM market_sources ORDER BY id'),
+    env.DB.prepare("SELECT source,count(*) AS total,sum(CASE WHEN "+live+" THEN 1 ELSE 0 END) AS active,"+
+      "sum(CASE WHEN status='ended' THEN 1 ELSE 0 END) AS ended FROM market_links GROUP BY source").bind(Date.now()-3*day),
+    env.DB.prepare('SELECT global_paused FROM discovery_bot_settings WHERE id=?').bind('default'),
+  ]);
+  return {enabled:enabled(env)&&!pause[0]?.global_paused,sources:sources.map(s=>{
+    const row=rows.find(r=>r.id===s.id) as unknown as State;
+    const count=counts.find(r=>r.source===s.id);
+    return {id:s.id,name:s.name,mode:connection(s,env).mode,paused:Boolean(row.paused),next:row.next_run,last:row.last_run,
+      result:row.last_result?JSON.parse(row.last_result):null,active:Number(count?.active||0),total:Number(count?.total||0),ended:Number(count?.ended||0)};
+  })};
+}
+
+export async function marketLinks(env:Bindings,params:{query?:string;source?:string;page?:number;category?:string},admin=false) {
+  const page=Math.min(1000,Math.max(1,Math.floor(params.page||1)));
+  const ids=sources.filter(s=>['index','feed'].includes(connection(s,env).mode)).map(s=>s.id);
+  const conditions=admin?['1=1']:[live,'source IN (SELECT value FROM json_each(?))'];
+  const args:(string|number)[]=admin?[]:[Date.now()-3*day,JSON.stringify(ids)];
+  if(params.source) {conditions.push('source=?');args.push(params.source);}
+  if(params.category){conditions.push('category=?');args.push(params.category);}
+  if(params.query?.trim()){
+    conditions.push("instr(lower(title||' '||coalesce(area,'')||' '||category||' '||source),lower(?))>0");
+    args.push(params.query.trim().slice(0,80));
+  }
+  const result=await env.DB.prepare('SELECT id,source,url,title,category,area,price,last_seen AS seen,status,hidden FROM market_links WHERE '+
+    conditions.join(' AND ')+' ORDER BY last_seen DESC,id LIMIT 13 OFFSET ?').bind(...args,(page-1)*12).all();
+  return {items:result.results.slice(0,12).map(r=>({...r,provider:sources.find(s=>s.id===r.source)?.name})),more:result.results.length>12};
+}
+
+export async function moderateMarket(env:Bindings,admin:AuthSessionUser,body:Record<string,unknown>) {
+  const {id,action}=body;
+  const pause=action==='pause'||action==='resume';
+  if(typeof id!=='string'||id.length>160||(!pause && action!=='hide' && action!=='restore')) throw new ValidationError('Invalid market action.');
+  const db=env.DB;
+  const statement=pause ? db.prepare('UPDATE market_sources SET paused=?,lease=NULL,lease_until=0 WHERE id=?')
+    .bind(action==='pause'?1:0,id) : db.prepare('UPDATE market_links SET hidden=? WHERE id=?').bind(action==='hide'?1:0,id);
+  const result=await db.batch([statement,db.prepare("INSERT INTO audit_log(id,admin_id,admin_email,action,target_type,target_id,summary,created_at) "+
+    "SELECT ?,?,?,?,?,?,?,? WHERE changes()=1").bind(crypto.randomUUID(),admin.id,admin.email,'market_'+action,pause?'market_source':'market_link',id,'Market watch '+action,Date.now())]);
+  if(!result[0].meta.changes) throw new ValidationError('Source or listing not found.',404);
+}

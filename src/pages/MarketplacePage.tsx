@@ -1,6 +1,8 @@
+import MarketLinks from '../components/MarketLinks';
 import { Plus } from 'lucide-react';
 import { MarketplaceView } from '../components/MarketplaceView';
 import { Breadcrumbs } from '../components/ui/Breadcrumbs';
+import { Link } from '../components/ui/Link';
 import { Button } from '../components/ui/Button';
 import { Container } from '../components/ui/Container';
 import { PageBand } from '../components/ui/PageBand';
@@ -14,7 +16,14 @@ export function MarketplacePage() {
   const { marketplaceItems, businesses } = useData();
   const ui = useUi();
   // `?category=phones-tablets` (from the homepage's category tiles) opens the marketplace on that category.
-  const category = marketplaceCategoryFromParam(useQueryParams().get('category')) ?? 'All';
+  const params=useQueryParams();
+  const category = marketplaceCategoryFromParam(params.get('category')) ?? 'All';
+  const external=params.get('source')==='web';
+  const link=(web:boolean)=>{
+    const query=new URLSearchParams(params);
+    if(web) query.set('source','web'); else query.delete('source');
+    return paths.marketplace+(query.size?'?'+query:'');
+  };
 
   useSeo({
     title: 'Marketplace: buy and sell across Nigeria | NaijaPages',
@@ -36,7 +45,13 @@ export function MarketplacePage() {
         </Button>
       </PageBand>
       <Container className="py-8 sm:py-10">
-        <MarketplaceView
+        <nav aria-label="Listing source" className="mb-6 flex items-center gap-1 rounded-full p-1 bg-ink-100 dark:bg-ink-800 w-fit max-w-full">
+          {[false,true].map(web=><Link key={String(web)} to={link(web)} aria-current={web===external?'page':undefined}
+            className={'rounded-full px-3 py-2.5 text-xs sm:text-sm font-bold sm:px-5 '+(web===external?'bg-ink-900 text-white dark:bg-ivory dark:text-ink-900':'text-ink-600 dark:text-ink-200')}>
+            {web?'Other websites':'NaijaPages ads'}
+          </Link>)}
+        </nav>
+        {external?<MarketLinks key={category} initialCategory={category}/>:<MarketplaceView
           key={category}
           initialCategory={category}
           items={marketplaceItems}
@@ -44,7 +59,7 @@ export function MarketplacePage() {
           onSelectItem={ui.openProduct}
           onOpenPostAd={ui.openPostAd}
           onOpenSellerBusiness={ui.openSellerBusiness}
-        />
+        />}
       </Container>
     </>
   );
