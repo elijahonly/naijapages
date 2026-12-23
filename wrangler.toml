@@ -134,9 +134,9 @@ retry_delay = 60
 dead_letter_queue = "naijapages-discovery-dlq"
 max_concurrency = 2
 
-# Hourly national discovery and six independent verification batches per hour.
+# Hourly directory discovery, ten-minute verification, and a separate five-minute marketplace tick.
 [env.production.triggers]
-crons = ["0 * * * *", "5,15,25,35,45,55 * * * *"]
+crons = ["0 * * * *", "5,15,25,35,45,55 * * * *", "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"]
 
 # -----------------------------------------------------------------------------
 # Development Environment (`--env development`)
