@@ -91,6 +91,7 @@ REQUIRE_VERIFIED_EMAIL = "true"
 # R2 custom domain (e.g. "https://media.naijapages.com.ng").
 R2_PUBLIC_BASE_URL = ""
 # Live job processing. National scans require approval and a permitted endpoint.
+MARKET_WATCH_ENABLED = "true"
 DISCOVERY_ENABLED = "true"
 DISCOVERY_SCHEDULER_ENABLED = "true"
 DISCOVERY_DRY_RUN = "false"

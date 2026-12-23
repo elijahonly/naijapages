@@ -3,7 +3,7 @@
  * for the repaired & production-hardened NaijaPages Business Discovery, Verification,
  * Deduplication, Controlled Publishing, Monitoring, and Operational Recovery system.
  *
- * Strictly zero live external HTTP calls: uses Miniflare local D1 with migrations 0001..0009,
+ * Strictly zero live external HTTP calls: uses Miniflare local D1 with migrations 0001..0010,
  * deterministic in-memory fetch fixtures, and an in-memory Cloudflare Queue harness.
  */
 import test from 'node:test';
@@ -65,6 +65,7 @@ const MIGRATION_FILES = [
   'worker/migrations/0007_national_business_bots.sql',
   'worker/migrations/0008_discovery_read_budget.sql',
   'worker/migrations/0009_auto_publish_confidence.sql',
+  'worker/migrations/0010_market_watch.sql',
 ];
 
 const MIGRATION_SQLS = MIGRATION_FILES.map((file) =>
@@ -2105,4 +2106,109 @@ test('manual 100 m sweep keeps its position as rows disappear and does not publi
     assert.equal(rerun.merged,0);
     assert.equal(rerun.branches,1);
   } finally { await ctx.dispose(); }
+});
+
+import { marketLinks, marketOverview, moderateMarket, runMarketWatch } from './services/market/watch';
+import { discoverLinks, hour, pageStatus, robotRules, secureUrl, sources as marketSources } from './services/market/sources';
+
+const marketAd='https://jiji.ng/ikeja/mobile-phones/apple-iphone-14-pro-128-gb-silver-aa1234bb5678cc99.html';
+const listingHtml='<title>Phone ▷ Price: ₦ 325,000 on Jiji.ng</title><link href="'+marketAd+'" rel="canonical">Show contact';
+const listingIndex='<a href="'+marketAd+'?tracking=1">Private seller name</a><a href="'+marketAd+'">Duplicate</a>';
+
+test('market watch filters unsafe destinations and honours the source rules and product identity',()=>{
+  const source=marketSources[0];
+  const allowed=robotRules('User-agent: *\nDisallow: /private/\nDisallow: /*?sort=\nAllow: /private/public$\nUser-agent: other\nDisallow: /');
+  for(const x of ['/private/hidden','/private/public/other','/search?sort=3']) assert.equal(allowed(new URL(x,'https://jiji.ng')),false);
+  assert.equal(allowed(new URL('https://jiji.ng/private/public')),true);
+  assert.throws(()=>robotRules('<html>just a moment</html>'));
+  for(const x of ['http://jiji.ng','https://x:jiji@jiji.ng','https://jiji.ng.evil.org','https://jiji.ng:444','https://localhost']) assert.equal(secureUrl(x,source.host),null);
+  const offers=discoverLinks(source,listingIndex+'<a href="https://other.ng/test">Wrong</a>',allowed);
+  assert.equal(offers.length,1);
+  assert.equal(offers[0].url,marketAd);
+  assert.equal(offers[0].title,'Apple iPhone 14 Pro 128GB');
+  assert.equal(discoverLinks(source,listingIndex,()=>false).length,0);
+  assert.equal(pageStatus(source,marketAd,200,'<title>Sign in</title>'+listingHtml),null);
+  assert.equal(pageStatus(source,marketAd,200,listingHtml.replace('ikeja','abuja')),null);
+  const structured=(url:string)=>'<script type="application/ld+json">'+JSON.stringify({'@type':'Product',url,offers:{availability:'https://schema.org/SoldOut'}})+'</script>';
+  assert.equal(pageStatus(source,marketAd,200,listingHtml+structured('https://jiji.ng/other'))?.state,'live');
+  assert.equal(pageStatus(source,marketAd,200,listingHtml+structured(marketAd))?.state,'ended');
+  assert.equal(discoverLinks(marketSources[1],'<a href="/infinix-smart-6-plus-9141">Item</a>',allowed)[0].id,'selloff:9141');
+});
+
+test('market watch checks before indexing, rejects concurrent runs, hides stale offers, and respects moderation',async()=>{
+  const ctx=await setupE2ED1({MARKET_WATCH_ENABLED:'true'});
+  const {env}=ctx;
+  const now=Date.now();
+  let response=200;
+  const calls:string[]=[];
+  const fetcher=async (url:string,init:RequestInit)=>{
+    assert.equal(init.redirect,'manual');
+    calls.push(url);
+    if(url.endsWith('/robots.txt')) return new Response('User-agent: *\nDisallow: /private/');
+    return url===marketAd ? new Response(listingHtml,{status:response}):new Response(listingIndex);
+  };
+  try {
+    assert.equal((await marketOverview(env)).sources.filter(x=>x.mode==='pending').length,5);
+    assert.equal(await runMarketWatch({...env,DISCOVERY_DRY_RUN:'true'},undefined,fetcher,now),null);
+    const attempts=await Promise.allSettled([1,2].map(()=>runMarketWatch(env,'jiji',fetcher,now)));
+    assert.equal(attempts.filter(a=>a.status==='fulfilled'&&a.value?.active===1).length,1);
+    assert.equal(calls.length,3);
+    const first=await marketLinks(env,{query:'ikeja'});
+    assert.equal(first.items.length,1);
+    assert.equal(first.items[0].price,325000);
+    assert.equal(await env.DB.prepare('SELECT count(*) AS n FROM marketplace_items').first('n'),0);
+    assert.equal((await worker.fetch!(new Request('http://localhost:8787/api/v1/admin/market-watch'),env,{} as ExecutionContext)).status,401);
+    await runMarketWatch(env,'jiji',fetcher,now+hour);
+    assert.ok(calls.includes('https://jiji.ng/cars'));
+    assert.equal((await marketLinks(env,{})).items.length,1);
+    const id=first.items[0].id;
+    await moderateMarket(env,ADMIN_ACTOR,{id,action:'hide'});
+    assert.equal((await marketLinks(env,{})).items.length,0);
+    await moderateMarket(env,ADMIN_ACTOR,{id,action:'restore'});
+    assert.equal(await env.DB.prepare("SELECT count(*) AS n FROM audit_log WHERE target_type='market_link'").first('n'),2);
+    response=503;
+    const failed=await runMarketWatch(env,'jiji',fetcher,now+25*hour);
+    assert.match(failed!.note,/503/);
+    assert.equal((await marketLinks(env,{})).items.length,1);
+    response=404;
+    await runMarketWatch(env,'jiji',fetcher,now+27*hour);
+    assert.equal((await marketLinks(env,{})).items[0].status,'missing');
+    await runMarketWatch(env,'jiji',fetcher,now+34*hour);
+    assert.equal((await marketLinks(env,{})).items.length,0);
+    assert.equal((await marketLinks(env,{},true)).items[0].status,'ended');
+    await moderateMarket(env,ADMIN_ACTOR,{id:'jiji',action:'pause'});
+    await assert.rejects(runMarketWatch(env,'jiji',fetcher,now+40*hour));
+    await env.DB.prepare('UPDATE discovery_bot_settings SET global_paused=1').run();
+    assert.equal(await runMarketWatch(env,undefined,fetcher,now+40*hour),null);
+  } finally {await ctx.dispose();}
+});
+
+test('market feed advances only on valid snapshots and handles withdrawals, price changes and old data',async()=>{
+  const ctx=await setupE2ED1({MARKET_WATCH_ENABLED:'true',MARKET_FEEDS:JSON.stringify({jumia:{url:'https://feed.jumia.com.ng/all',token:'example-fixture'}})});
+  const {env}=ctx;
+  const now=Date.now();
+  const item={id:'p1',title:'Speaker',url:'https://www.jumia.com.ng/speaker.html',category:'Electronics & Appliances',price:18000,currency:'NGN',availability:'in_stock'};
+  const second={...item,id:'p2',url:'https://www.jumia.com.ng/music.html'};
+  const page=async(data:unknown,at:number,cursor='')=>runMarketWatch(env,'jumia',async(url,init)=>{
+    assert.equal(new URL(url).searchParams.get('cursor')||'',cursor);
+    assert.equal(new Headers(init.headers).get('authorization'),'Bearer example-fixture');
+    return Response.json(data);
+  },now+at*hour);
+  try {
+    assert.equal((await page({items:[item],next:'page2'},0))?.active,1);
+    assert.match((await page({items:[{...item,url:'https://wrong.org'}],complete:true},1,'page2'))!.note,/Expected/);
+    await page({items:[second],complete:true},3,'page2');
+    assert.equal((await marketLinks(env,{})).items.length,2);
+    await page({items:[{...item,price:21000}],complete:true},10);
+    assert.equal((await marketLinks(env,{})).items.length,2);
+    await page({items:[{...item,price:21000}],complete:true},17);
+    const live=await marketLinks(env,{});
+    assert.equal(live.items.length,1);
+    assert.equal(live.items[0].price,21000);
+    assert.ok(!JSON.stringify(await marketOverview(env)).includes('example-fixture'));
+    await env.DB.prepare('UPDATE market_links SET last_seen=?').bind(now-73*hour).run();
+    assert.equal((await marketLinks(env,{})).items.length,0);
+    await page({items:[{...item,availability:'sold'}],complete:true},24);
+    assert.equal((await marketOverview(env)).sources.find(s=>s.id==='jumia')?.ended,2);
+  } finally {await ctx.dispose();}
 });

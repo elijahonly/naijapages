@@ -63,9 +63,34 @@ import { hideNonBusinesses, previewNonBusinesses } from '../services/discovery/n
 import { parseDiscoveryConfig } from '../services/discovery/config';
 import type { AppEnv } from '../types';
 
+import { marketLinks, marketOverview, moderateMarket, runMarketWatch } from '../services/market/watch';
+
 export const adminRoutes = new Hono<AppEnv>();
 
 adminRoutes.use('*', requireAdmin);
+
+adminRoutes.get('/market-watch', async c => {
+  try {
+    const [overview,links] = await Promise.all([
+      marketOverview(c.env),
+      marketLinks(c.env,{query:c.req.query('q'),source:c.req.query('source'),page:parseNumberParam(c.req.query('page'))},true),
+    ]);
+    return jsonOk(c,{...overview,...links});
+  } catch(err) { return handleRouteError(c,err); }
+});
+adminRoutes.post('/market-watch', async c => {
+  try {
+    const body = await readJsonBody(c);
+    if(body.action==='run') {
+      if(typeof body.id!=='string'||!body.id) throw new ValidationError('Select a source.');
+      const result=await runMarketWatch(c.env,body.id);
+      if(!result) throw new ValidationError('The source was paused or another check is running.',409);
+      return jsonOk(c,{result});
+    }
+    await moderateMarket(c.env,c.get('authUser')!,body);
+    return jsonOk(c,{result:null});
+  } catch(err) { return handleRouteError(c,err); }
+});
 
 adminRoutes.get('/overview', async (c) => {
   try {

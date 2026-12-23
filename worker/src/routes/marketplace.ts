@@ -10,7 +10,18 @@ import {
 } from '../services/marketplaceService';
 import type { AppEnv } from '../types';
 
+import { marketLinks } from '../services/market/watch';
+
 export const marketplaceRoutes = new Hono<AppEnv>();
+
+marketplaceRoutes.get('/links', async c => {
+  try {
+    return jsonOk(c, await marketLinks(c.env, {
+      query:c.req.query('q'), category:c.req.query('category'), source:c.req.query('source'),
+      page:parseNumberParam(c.req.query('page')),
+    }));
+  } catch (err) { return handleRouteError(c,err); }
+});
 
 async function handleListAds(c: Context<AppEnv>) {
   try {
