@@ -9,7 +9,7 @@ import { Badge, Btn, Card, ErrorNote, formatDate, inputCls, Spinner } from '../u
 type Report={found:number;checked:number;active:number;ended:number;uncertain:number;note:string};
 type Source={
   id:string;name:string;mode:'pending'|'invalid'|'index'|'feed';paused:boolean;
-  last:number;next:number;result:Report|null;active:number;ended:number;total:number;
+  last:number;next:number;result:Report|null;active:number;ended:number;total:number;queued:number;
 };
 interface Status extends MarketPage { enabled:boolean;sources:Source[] }
 const url='/api/v1/admin/market-watch';
@@ -42,7 +42,7 @@ export default function MarketWatch(){
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="max-w-2xl">
         <h2 className="font-extrabold text-lg">Marketplace bot</h2>
-        <p className="text-sm text-slate-600 dark:text-slate-400">Checks one available source every 10 minutes. Confirmed offers appear alongside NaijaPages ads and link to the original website.</p>
+        <p className="text-sm text-slate-600 dark:text-slate-400">Every 5 minutes the bot picks a source that’s due. It can save up to 60 new links and check up to 20 public offers per run. Only confirmed offers appear in the marketplace.</p>
       </div>
       <Btn onClick={reload} disabled={!!busy} icon={<RefreshCw size={14}/>}>Refresh</Btn>
     </div>
@@ -53,9 +53,9 @@ export default function MarketWatch(){
       {ready.map(s=><Card key={s.id} className="p-4 space-y-3 min-w-0">
         <div className="flex justify-between items-center gap-2 flex-wrap">
           <h3 className="font-extrabold">{s.name}</h3>
-          <Badge tone={s.paused?'amber':s.active?'green':'slate'}>{s.paused?'Paused':s.mode==='feed'?'Approved feed':'Public links'}</Badge>
+          <Badge tone={s.paused?'amber':s.active?'green':'slate'}>{s.paused?'Paused':s.mode==='feed'?'Approved feed':s.active?'Public links':s.last?'No visible offers':'Awaiting first check'}</Badge>
         </div>
-        <div className="flex flex-wrap gap-6">{[[s.active,'Visible'],[s.total,'Tracked'],[s.ended,'Ended']].map(([n,label])=>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{[[s.active,'Visible'],[s.queued ?? 0,'Awaiting checks'],[s.total,'Tracked'],[s.ended,'Ended']].map(([n,label])=>
           <div key={label}><b className="text-xl tabular-nums">{n}</b><p className={detail}>{label}</p></div>)}</div>
         <div className={detail}>
           {s.result && <p className="font-semibold text-slate-700 dark:text-slate-200">{s.result.note} {message(s.result)}</p>}
@@ -71,7 +71,13 @@ export default function MarketWatch(){
     {!!pending.length && <Card className="p-4">
       <h3 className="font-bold text-sm">Waiting for approved feeds</h3>
       <p className={detail}>These sources are offline. Connect an approved catalogue through the Cloudflare MARKET_FEEDS secret.</p>
-      <div className="flex gap-2 flex-wrap mt-2">{pending.map(s=><Badge key={s.id} tone={s.mode==='invalid'?'red':'slate'}>{s.name}{s.mode==='invalid'?' · Check setup':''}</Badge>)}</div>
+      <ul className="mt-3 space-y-2 text-sm">
+        {pending.map(s=><li key={s.id}>
+          <strong>{s.name}</strong> — {s.mode==='invalid'?'Check the feed configuration.':
+            s.id==='konga'?'Needs a provider feed or permission to index public listings.':
+            s.id==='shop_later'?'Confirm the official website and catalogue feed.':'Needs a provider feed.'}
+        </li>)}
+      </ul>
     </Card>}
     <div className="flex items-center justify-between flex-wrap gap-2">
       <h3 className="font-bold">Tracked listings</h3>

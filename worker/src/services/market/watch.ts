@@ -1,8 +1,23 @@
 import { MARKET_PAGE_SIZE, MARKET_PREVIEW_SIZE, marketAreas, marketState, priceBounds } from '../../../../src/data/marketFilters';
 import { ValidationError } from '../../lib/validation';
 import type { AuthSessionUser, Bindings } from '../../types';
-import { connection, discoverLinks, hour, pageStatus, request, robotRules, secureUrl, SourceError, sources, type Fetch } from './sources';
+import { categoryPage, challenge, connection, discoverLinks, hour, origin, pageStatus, request, robotRules, secureUrl, SourceError, sources, type Fetch } from './sources';
 import { readFeed } from './feed';
+
+export const MARKET_CRON = '2,7,12,17,22,27,32,37,42,47,52,57 * * * *';
+const DISCOVERY_LIMIT = 60;
+const CHECK_LIMIT = 20;
+const QUEUE_LIMIT = 80;
+type QueueItem = { id:string; url:string; misses:number; status:string };
+
+function selectChecks(live:QueueItem[], queued:QueueItem[], retries:QueueItem[]) {
+  // Reserve slots for rechecks and retrying uncertain links. Fill any unused
+  // slots with new links first, then the oldest remaining rechecks.
+  return [
+    ...live.slice(0,12), ...retries.slice(0,2), ...queued,
+    ...live.slice(12), ...retries.slice(2),
+  ].slice(0,CHECK_LIMIT);
+}
 
 type State = {id:string; paused:number; cursor:string; next_run:number; last_run:number|null; last_result:string|null; lease_until:number; failures:number};
 const day=24*hour;
@@ -23,6 +38,7 @@ function cursorOf(row:State,mode:string) {
 }
 
 export async function runMarketWatch(env:Bindings,manual?:string,fetcher:Fetch=fetch,now=Date.now()) {
+  const beganAt = Date.now();
   const {DB:db}=env;
   if(!enabled(env)) {
     if(manual) throw new ValidationError('Marketplace checks are disabled.',409);
@@ -48,6 +64,7 @@ export async function runMarketWatch(env:Bindings,manual?:string,fetcher:Fetch=f
   const writes:D1PreparedStatement[]=[];
   const summary:Summary={...zero,note:''};
   let next=row.cursor,delay=20*60000,failed=false;
+  let stage = 'Provider feed';
   const push=(sql:string,...values:(number|string|null)[])=>writes.push(db.prepare(sql).bind(...values,row.id,lease));
   try {
     const {offset,start}=cursorOf(row,conn.mode);
@@ -70,76 +87,130 @@ export async function runMarketWatch(env:Bindings,manual?:string,fetcher:Fetch=f
         now,row.id,began,now-6*hour);
       summary.note=batch.next?'Feed page checked. More pages scheduled.':'Complete feed checked.';
     } else if(conn.mode==='index') {
-      const index=Number(offset)||0;
-      const pages=source.pages!;
-      const rules=await request(fetcher,new URL('https://'+source.host+'/robots.txt'),256000);
-      const allowed=rules.status===404 ? ()=>true : robotRules(rules.body);
-      const get=async (url:URL)=>{
-        if(!allowed(url)) throw new SourceError('This path is restricted by robots.txt.',12*hour);
-        return request(fetcher,url,2_800_000);
+      stage = 'Site rules (robots.txt)';
+      const rules = await request(fetcher, new URL('/robots.txt', origin(source)), 256000);
+      const allowed = rules.status === 404 ? () => true : robotRules(rules.body);
+      let lastRequest = Date.now();
+      const get = async (url: URL) => {
+        // Keep public requests sequential, at most one start per second. Tests inject a local transport.
+        const wait = lastRequest + 1000 - Date.now();
+        if (fetcher === fetch && wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+        lastRequest = Date.now();
+        const response = await request(fetcher, url, 2_800_000);
+        if (challenge(response.body)) throw new SourceError('Source requested a human check. Waiting before retrying.', 6 * hour);
+        return response;
       };
-      // The queue stores only links and product facts. New discoveries never
-      // push due rechecks behind them, including when the catalogue is empty.
-      const due=(await db.prepare("SELECT id,url,misses,status FROM market_links WHERE source=? AND hidden=0 AND due<=? "+
-        "AND status!='ended' AND id NOT LIKE '%:feed:%' ORDER BY due,id LIMIT 4")
-        .bind(row.id,now).all<{id:string;url:string;misses:number;status:string}>()).results;
-      const candidates=new Map(due.map(r=>[r.id,r]));
-      if(due.length<4) {
-        const page=new URL(pages[index%pages.length],'https://'+source.host);
-        const result=await get(page);
-        const links=discoverLinks(source,result.body,allowed);
-        next=JSON.stringify({mode:'index',offset:String((index+1)%pages.length)});
-        if(links.length) {
-          const existing=await db.prepare('SELECT id FROM market_links WHERE id IN (SELECT value FROM json_each(?))')
-            .bind(JSON.stringify(links.map(l=>l.id))).all<{id:string}>();
-          const ids=new Set(existing.results.map(r=>r.id));
-          const fresh=links.filter(l=>!ids.has(l.id));
-          summary.found=fresh.length;
-          if(fresh.length) push("INSERT OR IGNORE INTO market_links(id,source,url,title,category,area,status,created_at,due) "+
-            "SELECT value->>'id',?,value->>'url',value->>'title',value->>'category',value->>'area','queued',?,? FROM json_each(?) WHERE "+
-            claimed,row.id,now,now,JSON.stringify(fresh));
-          for(const link of fresh.slice(0,4-due.length)) candidates.set(link.id,{...link,misses:0,status:'queued'});
-          summary.note='Checked '+page.pathname+' for listing links.';
-        } else summary.note='No usable listing links at '+page.pathname+'. The source may require a feed.';
-      } else summary.note='Checked saved links first. Discovery will resume as the queue clears.';
-      for(const item of candidates.values()) {
-        const url=secureUrl(item.url,source.host);
-        if(!url || !allowed(url)) {
+
+      // Separate the first-check queue from retries and published offers. A large
+      // backlog of any one kind must not prevent the other two from moving.
+      const select = (condition: string, limit: number) => db.prepare(
+        "SELECT id,url,misses,status FROM market_links WHERE source=? AND hidden=0 AND due<=? " +
+        "AND id NOT LIKE '%:feed:%' AND " + condition + " ORDER BY due,id LIMIT ?"
+      ).bind(row.id, now, limit);
+      const [rechecks, waiting, retries] = await db.batch<QueueItem>([
+        select("status IN ('live','missing')", CHECK_LIMIT),
+        select("status='queued' AND last_checked IS NULL", QUEUE_LIMIT),
+        select("status='queued' AND last_checked IS NOT NULL", CHECK_LIMIT),
+      ]);
+
+      const queued = waiting.results;
+      const saved = selectChecks(rechecks.results, queued, retries.results);
+      const firstNew = queued.length;
+      const verify = async (item:QueueItem) => {
+        stage = 'Product verification';
+        const url = secureUrl(item.url, source.host);
+        if (!url || url.origin !== origin(source) || !allowed(url)) {
           push('UPDATE market_links SET due=? WHERE id=? AND '+claimed,now+day,item.id);
-          summary.uncertain++; continue;
+          summary.uncertain++;
+          return;
         }
-        const page=await get(url).catch(err=>{
-          // A permanently broken individual URL must not starve other due offers.
+        let page;
+        try { page = await get(url); }
+        catch (err) {
           push('UPDATE market_links SET last_checked=?,due=? WHERE id=? AND '+claimed,now,now+hour,item.id);
           summary.uncertain++;
+          if (err instanceof SourceError && err.isolated) return;
           throw err;
-        });
-        const status=pageStatus(source,url.href,page.status,page.body);
+        }
+        const status = pageStatus(source, url.href, page.status, page.body);
         summary.checked++;
-        if(!status) {
+        if (!status) {
           summary.uncertain++;
           push('UPDATE market_links SET last_checked=?,due=? WHERE id=? AND '+claimed,now,now+(item.status==='queued'?day:6*hour),item.id);
-        } else if(status.state==='live') {
+        } else if (status.state==='live') {
           summary.active++;
           push("UPDATE market_links SET status='live',price=?,last_seen=?,last_checked=?,due=?,misses=0 WHERE id=? AND "+claimed,
             status.price,now,now,now+day,item.id);
         } else {
-          const gone=status.state==='ended' || item.misses>=1;
-          if(gone) summary.ended++; else summary.uncertain++;
+          const gone = status.state==='ended' || item.misses>=1;
+          if (gone) summary.ended++; else summary.uncertain++;
           push("UPDATE market_links SET status=?,misses=misses+1,last_checked=?,due=? WHERE id=? AND "+claimed,
             gone?'ended':item.status==='queued'?'queued':'missing',now,now+6*hour,item.id);
         }
+      };
+
+      // Check the saved queue first so a later catalogue failure still leaves useful progress.
+      for (const item of saved) await verify(item);
+      const capacity = Math.min(DISCOVERY_LIMIT, QUEUE_LIMIT - queued.length);
+      const paths: string[] = [];
+      const pageCount = source.pages!.length * (source.depth ?? 1);
+      let index = Math.max(0, Math.floor(Number(offset) || 0)) % pageCount;
+      const advance = () => {
+        index = (index + 1) % pageCount;
+        next = JSON.stringify({ mode: 'index', offset: String(index) });
+      };
+      // Only advance the cursor after processing a page. Failed network requests
+      // resume at the same page. Redirects and restricted paths are never followed.
+      for (let i = 0; i < Math.min(2, pageCount) && summary.found < capacity; i++) {
+        const page = categoryPage(source, index);
+        if (!allowed(page)) {
+          paths.push(page.pathname + ' (restricted)');
+          advance();
+          continue;
+        }
+        stage = 'Catalogue ' + page.pathname;
+        let result;
+        try { result = await get(page); }
+        catch (err) {
+          if (!(err instanceof SourceError && err.isolated)) throw err;
+          paths.push(page.pathname + ' (skipped)');
+          advance();
+          continue;
+        }
+        paths.push(page.pathname + page.search);
+        const links = discoverLinks(source, result.body, allowed, page);
+        if (links.length) {
+          const existing = await db.prepare('SELECT id FROM market_links WHERE id IN (SELECT value FROM json_each(?))')
+            .bind(JSON.stringify(links.map(l=>l.id))).all<{id:string}>();
+          const ids = new Set(existing.results.map(r=>r.id));
+          const fresh = links.filter(l=>!ids.has(l.id) && !queued.some(q=>q.id===l.id)).slice(0,capacity-summary.found);
+          if (fresh.length) {
+            push("INSERT OR IGNORE INTO market_links(id,source,url,title,category,area,status,created_at,due) " +
+              "SELECT value->>'id',?,value->>'url',value->>'title',value->>'category',value->>'area','queued',?,? FROM json_each(?) WHERE " +
+              claimed,row.id,now,now,JSON.stringify(fresh));
+            for (const link of fresh) queued.push({id:link.id,url:link.url,misses:0,status:'queued'});
+            summary.found += fresh.length;
+          }
+        }
+        advance();
       }
+      summary.note = paths.length ? 'Scanned ' + paths.join(', ') + '.' : 'Working through the saved queue.';
+      if (!summary.found && !queued.length && !rechecks.results.length && !retries.results.length) {
+        summary.note += ' No new product links. This site may need a catalogue feed.';
+      }
+      for (const item of queued.slice(firstNew, firstNew + CHECK_LIMIT - saved.length)) await verify(item);
     }
   } catch(err) {
     // Do not advance a failed feed or mark listings sold on network errors.
     // Keep completed page checks to avoid retrying the same working links.
     failed=true;
     delay=Math.max(err instanceof SourceError?err.delay:hour,Math.min(12,2**Math.min(row.failures,4))*hour);
-    summary.note=err instanceof SourceError?err.message:'Unexpected response. Check the source configuration.';
+    summary.note=stage + ' — ' + (err instanceof SourceError?err.message:'Unexpected response. Check the source configuration.');
   }
+  // Include elapsed time so long batches never shorten Retry-After.
+  const finished = now + (fetcher === fetch ? Date.now() - beganAt : 0);
   const release=db.prepare("UPDATE market_sources SET cursor=?,last_run=?,last_result=?,failures=?,next_run=?,lease=NULL,lease_until=0 "+
-    'WHERE id=? AND lease=? AND '+eligible).bind(next,now,JSON.stringify(summary),failed?row.failures+1:0,now+delay,row.id,lease);
+    'WHERE id=? AND lease=? AND '+eligible).bind(next,now,JSON.stringify(summary),failed?row.failures+1:0,finished+delay,row.id,lease);
   const results=await db.batch([...writes,release]);
   if(!results.at(-1)?.meta.changes) return null;
   return {source:source.name,...summary};
@@ -149,14 +220,16 @@ export async function marketOverview(env:Bindings) {
   const [{results:rows},{results:counts},{results:pause}]=await env.DB.batch<Record<string,unknown>>([
     env.DB.prepare('SELECT * FROM market_sources ORDER BY id'),
     env.DB.prepare("SELECT source,count(*) AS total,sum(CASE WHEN "+live+" THEN 1 ELSE 0 END) AS active,"+
+      "sum(CASE WHEN status='queued' AND hidden=0 THEN 1 ELSE 0 END) AS queued,"+
       "sum(CASE WHEN status='ended' THEN 1 ELSE 0 END) AS ended FROM market_links GROUP BY source").bind(Date.now()-3*day),
     env.DB.prepare('SELECT global_paused FROM discovery_bot_settings WHERE id=?').bind('default'),
   ]);
   return {enabled:enabled(env)&&!pause[0]?.global_paused,sources:sources.map(s=>{
     const row=rows.find(r=>r.id===s.id) as unknown as State;
     const count=counts.find(r=>r.source===s.id);
-    return {id:s.id,name:s.name,mode:connection(s,env).mode,paused:Boolean(row.paused),next:row.next_run,last:row.last_run,
-      result:row.last_result?JSON.parse(row.last_result):null,active:Number(count?.active||0),total:Number(count?.total||0),ended:Number(count?.ended||0)};
+    const mode=connection(s,env).mode;
+    return {id:s.id,name:s.name,mode,paused:Boolean(row.paused),next:row.next_run,last:row.last_run,
+      result:row.last_result?JSON.parse(row.last_result):null,active:mode==='index'||mode==='feed'?Number(count?.active||0):0,total:Number(count?.total||0),queued:Number(count?.queued||0),ended:Number(count?.ended||0)};
   })};
 }
 

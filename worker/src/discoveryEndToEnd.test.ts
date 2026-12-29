@@ -2109,7 +2109,7 @@ test('manual 100 m sweep keeps its position as rows disappear and does not publi
 });
 
 import { marketLinks, marketOverview, moderateMarket, runMarketWatch } from './services/market/watch';
-import { discoverLinks, hour, pageStatus, robotRules, secureUrl, sources as marketSources } from './services/market/sources';
+import { categoryPage, connection, discoverLinks, hour, pageStatus, robotRules, secureUrl, sources as marketSources } from './services/market/sources';
 
 const marketAd='https://jiji.ng/ikeja/mobile-phones/apple-iphone-14-pro-128-gb-silver-aa1234bb5678cc99.html';
 const listingHtml='<title>Phone ▷ Price: ₦ 325,000 on Jiji.ng</title><link href="'+marketAd+'" rel="canonical">Show contact';
@@ -2148,18 +2148,18 @@ test('market watch checks before indexing, rejects concurrent runs, hides stale 
     return url===marketAd ? new Response(listingHtml,{status:response}):new Response(listingIndex);
   };
   try {
-    assert.equal((await marketOverview(env)).sources.filter(x=>x.mode==='pending').length,5);
+    assert.deepEqual((await marketOverview(env)).sources.filter(x=>x.mode==='pending').map(s=>s.id),['konga','shop_later']);
     assert.equal(await runMarketWatch({...env,DISCOVERY_DRY_RUN:'true'},undefined,fetcher,now),null);
     const attempts=await Promise.allSettled([1,2].map(()=>runMarketWatch(env,'jiji',fetcher,now)));
     assert.equal(attempts.filter(a=>a.status==='fulfilled'&&a.value?.active===1).length,1);
-    assert.equal(calls.length,3);
+    assert.equal(calls.length,4);
     const first=await marketLinks(env,{query:'ikeja'});
     assert.equal(first.items.length,1);
     assert.equal(first.items[0].price,325000);
     assert.equal(await env.DB.prepare('SELECT count(*) AS n FROM marketplace_items').first('n'),0);
     assert.equal((await worker.fetch!(new Request('http://localhost:8787/api/v1/admin/market-watch'),env,{} as ExecutionContext)).status,401);
     await runMarketWatch(env,'jiji',fetcher,now+hour);
-    assert.ok(calls.includes('https://jiji.ng/cars'));
+    assert.ok(calls.includes('https://jiji.ng/computers-and-laptops'));
     assert.equal((await marketLinks(env,{})).items.length,1);
     const id=first.items[0].id;
     await moderateMarket(env,ADMIN_ACTOR,{id,action:'hide'});
@@ -2249,5 +2249,153 @@ test('marketplace preview and grid count only public offers and filter before pa
     assert.deepEqual((await response.json() as { data: { items: { id: string }[] } }).data.items.map(r => r.id), ['link25']);
     assert.equal((await marketLinks(env, {})).items.length, 12);
     assert.equal((await marketLinks(env, { view: 'grid' }, true)).items.length, 12);
+  } finally { await ctx.dispose(); }
+});
+
+test('market catalogues use source-specific product URLs and require matching stock evidence', () => {
+  const source = (id:string) => marketSources.find(s=>s.id===id)!;
+  const fixtures = [
+    ['jumia','/samsung-galaxy-a37-6.7-fhd-8gb-ram256gb-rom-android-16-420374699.html','jumia:420374699','Phones & Tablets'],
+    ['payporte','/collections/dresses/products/plaid-midi-dress','payporte:plaid-midi-dress','Fashion & Beauty'],
+    ['selloff','/iphone-11-pro-max-8234','selloff:8234','Phones & Tablets'],
+    ['kusnap','/products/dell-laptop-16gb/sku241','kusnap:sku241','Electronics & Appliances'],
+    ['konga','/product/asus-vivobook-go-laptop-6855237','konga:6855237','Electronics & Appliances'],
+  ];
+  for (const [id,path,key,category] of fixtures) {
+    const src = source(id);
+    const page = categoryPage(src,0);
+    const html = '<a href="'+path+'?tracking=1">Product</a><a href="'+path+'">Again</a>';
+    const rows = discoverLinks(src,html,()=>true,page);
+    assert.equal(rows.length,1,id);
+    const item=rows[0];
+    assert.equal(item.id,key);
+    assert.equal(item.category,category);
+    assert.equal(item.url,page.origin+path.replace('/collections/dresses',''));
+    assert.equal(discoverLinks(src,html,()=>false,page).length,0);
+    const canonical='<link rel="canonical" href="'+item.url+'">';
+    const ld=(offers:unknown)=>canonical+'<script type="application/ld+json">'+JSON.stringify({
+      '@type':'Product',url:item.url,offers,
+    })+'</script>';
+    const live={url:item.url+'?variant=1',priceCurrency:'NGN',price:'35,000.00',availability:'https://schema.org/InStock'};
+    const sold={...live,availability:'https://schema.org/OutOfStock'};
+    assert.deepEqual(pageStatus(src,item.url,200,ld([sold,live])),{state:'live',price:35000});
+    assert.equal(pageStatus(src,item.url,200,ld([sold,sold]))?.state,'ended');
+    assert.equal(pageStatus(src,item.url,200,ld({...live,url:page.origin+'/other'})),null);
+    assert.equal(pageStatus(src,item.url,200,ld({...live,priceCurrency:'USD'})),null);
+    assert.equal(pageStatus(src,item.url,200,canonical+'<h1>Product</h1><h2>Related products</h2>₦4,000 In stock Add to cart'),null);
+  }
+  const jumia=source('jumia');
+  const url='https://www.jumia.com.ng/samsung-galaxy-420374699.html';
+  const html='<link rel="canonical" href="'+url+'"><h1>Samsung Galaxy</h1><span>₦ 549,015</span><s>₦600,000</s>Few units left<button>Add to cart</button>';
+  assert.deepEqual(pageStatus(jumia,url,200,html),{state:'live',price:549015});
+  assert.equal(pageStatus(jumia,url,200,html.replace('Few units left','Out of stock')),null);
+  assert.equal(discoverLinks(jumia,'<a href="/rifle-420374699.html">No</a><a href="https://evil.com/laptop-1234567.html">No</a>',()=>true,categoryPage(jumia,1)).length,0);
+  assert.equal(categoryPage(jumia,4).href,'https://www.jumia.com.ng/smartphones/?page=2');
+  assert.equal(categoryPage(jumia,24).href,categoryPage(jumia,0).href);
+  const payporte='https://payporte.com/products/plaid-midi-dress';
+  const meta='<meta property="og:url" content="'+payporte+'"><meta property="og:price:amount" content="11000"><meta property="og:price:currency" content="NGN"><meta property="og:availability" content="in stock">';
+  assert.deepEqual(pageStatus(source('payporte'),payporte,200,meta),{state:'live',price:11000});
+  const schema='<script type="application/ld+json">'+JSON.stringify({'@type':'ItemList',itemListElement:[{item:{url:payporte}}]})+'</script>';
+  assert.equal(discoverLinks(source('payporte'),schema,()=>true)[0].url,payporte);
+  assert.equal(connection(source('konga'),{} as Bindings).mode,'pending');
+  assert.equal(connection(source('konga'),{MARKET_FEEDS:'{"konga":{"publicIndex":true}}'} as Bindings).mode,'index');
+  assert.equal(connection(source('jumia'),{MARKET_FEEDS:'{"jumia":{"url":"https://wrong.example/"}}'} as Bindings).mode,'invalid');
+});
+
+test('market watch checks 20 of 60 new links, drains saved links and reserves capacity for rechecks',async()=>{
+  const ctx=await setupE2ED1({MARKET_WATCH_ENABLED:'true'});
+  const {env}=ctx;
+  const now=Date.now();
+  const seen:string[]=[];
+  const pages:string[]=[];
+  const fake=async (url:string)=>{
+    if(url.endsWith('/robots.txt')) return new Response('User-agent: *\nDisallow: /private');
+    if(!url.endsWith('.html')) {
+      pages.push(url);
+      const links = Array.from({length:36},(_,i)=>'<a href="/ikeja/mobile-phones/apple-iphone-15-128-gb-black-jijiTestAbc'+
+        String.fromCharCode(64+pages.length)+String(i).padStart(3,'0')+'.html">Phone</a>');
+      return new Response(links.join(''));
+    }
+    seen.push(url);
+    return new Response(listingHtml.replace(marketAd,url));
+  };
+  try {
+    const first = await runMarketWatch(env,'jiji',fake,now);
+    assert.equal(first!.found,60);
+    assert.equal(first!.checked,20);
+    assert.equal(first!.active,20);
+    const stats = (await marketOverview(env)).sources.find(s=>s.id==='jiji')!;
+    assert.equal(stats.queued,40);
+    assert.equal(stats.active,20);
+    assert.equal((await marketLinks(env,{view:'grid'})).items.length,20);
+    assert.deepEqual(pages,['https://jiji.ng/mobile-phones','https://jiji.ng/cars']);
+    const second = await runMarketWatch(env,'jiji',fake,now+hour);
+    assert.equal(second!.found,40);
+    assert.equal(second!.active,20);
+    assert.equal(new Set(seen).size,40);
+    assert.ok(pages.includes('https://jiji.ng/furniture'));
+    const third = await runMarketWatch(env,'jiji',fake,now+26*hour);
+    assert.equal(third!.checked,20);
+    assert.equal(new Set(seen).size,48);
+    assert.equal((await marketOverview(env)).sources.find(s=>s.id==='jiji')!.active,48);
+    assert.equal(await env.DB.prepare("SELECT count(*) AS n FROM market_links WHERE misses>0").first('n'),0);
+  } finally {await ctx.dispose();}
+});
+
+test('market watch isolates a redirect, stops on rate limiting and resumes its saved queue',async()=>{
+  const ctx=await setupE2ED1({MARKET_WATCH_ENABLED:'true'});
+  const {env}=ctx;
+  const now=Date.now();
+  const calls:string[]=[];
+  const fetcher=async (url:string)=>{
+    if(url.endsWith('/robots.txt')) return new Response('User-agent: *\nAllow: /');
+    if(!url.endsWith('.html')) return new Response([1,2,3,4].map(i=>'<a href="/samsung-galaxy-42037469'+i+'.html">Phone</a>').join(''));
+    calls.push(url);
+    if(calls.length===1) return new Response('',{status:302,headers:{location:'https://example.invalid/other'}});
+    if(calls.length===3) return new Response('',{status:429,headers:{'retry-after':'25200'}});
+    return new Response('<link rel="canonical" href="'+url+'"><h1>Galaxy</h1>₦ 20,000 In stock Add to cart');
+  };
+  try {
+    const first=await runMarketWatch(env,'jumia',fetcher,now);
+    assert.equal(first!.found,4);
+    assert.equal(first!.active,1);
+    assert.match(first!.note,/Product verification.*429/);
+    assert.equal(calls.length,3);
+    assert.equal((await marketOverview(env)).sources.find(s=>s.id==='jumia')!.next,now+7*hour);
+    await assert.rejects(runMarketWatch(env,'jumia',fetcher,now+hour));
+    const next=await runMarketWatch(env,'jumia',fetcher,now+8*hour);
+    assert.equal(next!.found,0);
+    assert.equal(next!.active,3);
+    assert.equal((await marketLinks(env,{})).items.length,4);
+    assert.ok(calls.every(url=>url.startsWith('https://www.jumia.com.ng/')));
+  } finally {await ctx.dispose();}
+});
+
+test('market watch honours a denied rules request, then checks saved offers before the catalogue',async()=>{
+  const ctx=await setupE2ED1({MARKET_WATCH_ENABLED:'true'});
+  const {env}=ctx;
+  const now=Date.now();
+  const urls:string[]=[];
+  try {
+    await env.DB.prepare("INSERT INTO market_links(id,source,url,title,category,status,created_at,due) VALUES(?, 'jiji', ?, 'Phone','Phones & Tablets','queued',?,?)")
+      .bind('jiji:aa1234bb5678cc99',marketAd,now,now).run();
+    const run=async (url:string)=>{
+      urls.push(url);
+      if(urls.length===1) return new Response('Denied',{status:403});
+      if(url.endsWith('/robots.txt')) return new Response('User-agent: *\nAllow: /');
+      if(url===marketAd) return new Response(listingHtml);
+      return new Response('Slow down',{status:429});
+    };
+    const blocked=await runMarketWatch(env,'jiji',run,now);
+    assert.match(blocked!.note,/Site rules.*403/);
+    assert.equal(blocked!.checked,0);
+    await assert.rejects(runMarketWatch(env,'jiji',run,now+5*hour));
+    assert.equal(urls.length,1);
+    const resumed=await runMarketWatch(env,'jiji',run,now+6*hour);
+    assert.equal(urls[2],marketAd);
+    assert.match(resumed!.note,/Catalogue.*429/);
+    assert.equal(resumed!.active,1);
+    assert.equal((await marketLinks(env,{})).items.length,1);
+    assert.equal(await env.DB.prepare("SELECT cursor FROM market_sources WHERE id='jiji'").first('cursor'),'');
   } finally { await ctx.dispose(); }
 });
