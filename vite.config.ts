@@ -22,15 +22,22 @@ function securityPlugin(): Plugin {
       const tag = `<meta http-equiv="Content-Security-Policy" content="${buildCsp(firebaseConfig.authDomain)}" />`;
       return html.replace('<head>', `<head>\n    ${tag}`);
     },
-    generateBundle() {
+    generateBundle(_options, bundle) {
       if (disabled) return;
       const lines = ['/*', ...Object.entries(securityHeaders(firebaseConfig.authDomain)).map(([k, v]) => `  ${k}: ${v}`)];
+      // During a rollout, an older Worker can serve the SPA fallback for an
+      // unknown bundle. Never mark that HTML immutable under a future JS URL.
+      for (const file of Object.keys(bundle).sort()) {
+        if (/^assets\/[\w.-]+-[\w-]{8,}\.(?:js|css|woff2)$/.test(file)) {
+          lines.push('/' + file, '  Cache-Control: public, max-age=31536000, immutable');
+        }
+      }
       lines.push(
-        '/assets/*',
-        '  Cache-Control: public, max-age=31536000, immutable',
         '/data/verified-businesses/*',
         '  Cache-Control: public, max-age=3600, stale-while-revalidate=86400',
         '/',
+        '  Cache-Control: no-cache',
+        '/marketplace',
         '  Cache-Control: no-cache',
         '/entry-recovery.js',
         '  Cache-Control: no-cache',
@@ -88,6 +95,8 @@ export default defineConfig(() => {
       // Split big, rarely-changing code into its own files so returning visitors re-download less.
       rolldownOptions: {
         output: {
+          // Move existing visitors off entry URLs that may already cache HTML.
+          entryFileNames: 'assets/[name]-[hash:12].js',
           codeSplitting: {
             groups: [
               {name: 'firebase', test: /node_modules[\\/](@firebase|firebase)[\\/]/, priority: 20},
