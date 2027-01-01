@@ -84,9 +84,9 @@ crons = ["0 1 * * *"]
 [previews.vars]
 APP_ENV = "preview"
 APP_NAME = "NaijaPages Preview"
-# TODO: Set both origins to the actual HTTPS Preview URL before testing sign-in.
-APP_URL = "https://naijapages-preview.invalid"
-CORS_ORIGINS = "https://naijapages-preview.invalid"
+# Use this branch's stable Preview origin for sign-in and CORS.
+APP_URL = "https://codex-marketplace-startup-cache-naijapages.elijahonlyn.workers.dev"
+CORS_ORIGINS = "https://codex-marketplace-startup-cache-naijapages.elijahonlyn.workers.dev"
 REQUIRE_VERIFIED_EMAIL = "true"
 R2_PUBLIC_BASE_URL = ""
 MARKET_WATCH_ENABLED = "false"
