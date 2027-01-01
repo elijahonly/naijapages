@@ -10,17 +10,29 @@ import {
 } from '../services/marketplaceService';
 import type { AppEnv } from '../types';
 
-import { marketLinks } from '../services/market/watch';
+import { marketLinks, previewWatchEnabled, runMarketWatch } from '../services/market/watch';
 
 export const marketplaceRoutes = new Hono<AppEnv>();
 
 marketplaceRoutes.get('/links', async c => {
   try {
-    return jsonOk(c, await marketLinks(c.env, {
+    const results = await marketLinks(c.env, {
       query:c.req.query('q'), category:c.req.query('category'), source:c.req.query('source'),
       page:parseNumberParam(c.req.query('page')),
       view:c.req.query('view'), state:c.req.query('state'), price:c.req.query('price'), sort:c.req.query('sort'),
-    }));
+    });
+    // Previews have no cron trigger. The bot chooses a due source itself and
+    // checks the lease in D1. Visitors cannot supply a URL or force a retry.
+    const view = c.req.query('view');
+    if (previewWatchEnabled(c.env) && (view === 'preview' || view === 'grid') &&
+        (c.req.query('page') ?? '1') === '1') {
+      c.executionCtx.waitUntil(runMarketWatch(c.env).catch(() => {
+        console.warn('[market] Preview check failed. The source lease will expire.');
+      }));
+      c.header('Cache-Control', 'no-store');
+      return jsonOk(c, { ...results, refreshPreview: true });
+    }
+    return jsonOk(c, results);
   } catch (err) { return handleRouteError(c,err); }
 });
 

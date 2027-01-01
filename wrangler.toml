@@ -89,7 +89,9 @@ APP_URL = "https://codex-marketplace-startup-cache-naijapages.elijahonlyn.worker
 CORS_ORIGINS = "https://codex-marketplace-startup-cache-naijapages.elijahonlyn.workers.dev"
 REQUIRE_VERIFIED_EMAIL = "true"
 R2_PUBLIC_BASE_URL = ""
-MARKET_WATCH_ENABLED = "false"
+# Only the marketplace may fetch live offers. Keep business discovery in dry-run.
+MARKET_WATCH_ENABLED = "true"
+MARKET_WATCH_DRY_RUN = "false"
 DISCOVERY_ENABLED = "false"
 DISCOVERY_SCHEDULER_ENABLED = "false"
 DISCOVERY_DRY_RUN = "true"

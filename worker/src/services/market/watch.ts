@@ -24,7 +24,11 @@ const day=24*hour;
 const notPaused="NOT EXISTS (SELECT 1 FROM discovery_bot_settings WHERE id='default' AND global_paused=1)";
 const eligible="paused=0 AND "+notPaused;
 const claimed='EXISTS (SELECT 1 FROM market_sources WHERE id=? AND lease=? AND '+eligible+')';
-const enabled=(env:Bindings)=>env.MARKET_WATCH_ENABLED==='true' && env.DISCOVERY_DRY_RUN!=='true';
+export const previewWatchEnabled = (env: Bindings) =>
+  env.APP_ENV === 'preview' && env.MARKET_WATCH_ENABLED === 'true' && env.MARKET_WATCH_DRY_RUN === 'false';
+const enabled = (env: Bindings) => env.APP_ENV === 'preview'
+  ? previewWatchEnabled(env)
+  : env.MARKET_WATCH_ENABLED === 'true' && env.DISCOVERY_DRY_RUN !== 'true';
 const live="hidden=0 AND status IN ('live','missing') AND last_seen>=?";
 const zero={found:0,checked:0,active:0,ended:0,uncertain:0};
 type Summary=typeof zero & {note:string};
@@ -39,6 +43,9 @@ function cursorOf(row:State,mode:string) {
 
 export async function runMarketWatch(env:Bindings,manual?:string,fetcher:Fetch=fetch,now=Date.now()) {
   const beganAt = Date.now();
+  // HTTP Preview tasks have a 30s waitUntil window. Leave room for the last
+  // fetch (6.5s), request spacing and the D1 batch that releases the lease.
+  const hasTime = () => env.APP_ENV !== 'preview' || Date.now() - beganAt < 17_000;
   const {DB:db}=env;
   if(!enabled(env)) {
     if(manual) throw new ValidationError('Marketplace checks are disabled.',409);
@@ -150,7 +157,10 @@ export async function runMarketWatch(env:Bindings,manual?:string,fetcher:Fetch=f
       };
 
       // Check the saved queue first so a later catalogue failure still leaves useful progress.
-      for (const item of saved) await verify(item);
+      for (const item of saved) {
+        if (!hasTime()) break;
+        await verify(item);
+      }
       const capacity = Math.min(DISCOVERY_LIMIT, QUEUE_LIMIT - queued.length);
       const paths: string[] = [];
       const pageCount = source.pages!.length * (source.depth ?? 1);
@@ -161,7 +171,7 @@ export async function runMarketWatch(env:Bindings,manual?:string,fetcher:Fetch=f
       };
       // Only advance the cursor after processing a page. Failed network requests
       // resume at the same page. Redirects and restricted paths are never followed.
-      for (let i = 0; i < Math.min(2, pageCount) && summary.found < capacity; i++) {
+      for (let i = 0; i < Math.min(2, pageCount) && summary.found < capacity && hasTime(); i++) {
         const page = categoryPage(source, index);
         if (!allowed(page)) {
           paths.push(page.pathname + ' (restricted)');
@@ -198,7 +208,10 @@ export async function runMarketWatch(env:Bindings,manual?:string,fetcher:Fetch=f
       if (!summary.found && !queued.length && !rechecks.results.length && !retries.results.length) {
         summary.note += ' No new product links. This site may need a catalogue feed.';
       }
-      for (const item of queued.slice(firstNew, firstNew + CHECK_LIMIT - saved.length)) await verify(item);
+      for (const item of queued.slice(firstNew, firstNew + CHECK_LIMIT - saved.length)) {
+        if (!hasTime()) break;
+        await verify(item);
+      }
     }
   } catch(err) {
     // Do not advance a failed feed or mark listings sold on network errors.

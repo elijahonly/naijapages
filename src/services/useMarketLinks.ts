@@ -6,6 +6,7 @@ import type { MarketPage } from './marketWatch';
 
 interface FeedPage extends MarketPage {
   counts: Record<string, number>;
+  refreshPreview?: boolean;
 }
 
 const empty: FeedPage = { items: [], more: false, counts: {} };
@@ -52,6 +53,7 @@ export function useMarketLinks(filters?: MarketFilters) {
           for (const item of next.items) items.set(item.id, item);
           return { key, page, failed: false, data: {
             items: [...items.values()], more: next.more, counts: next.counts ?? prior.counts,
+            refreshPreview: next.refreshPreview,
           } };
         });
       } catch {
@@ -60,6 +62,24 @@ export function useMarketLinks(filters?: MarketFilters) {
     }, page === 1 && debounce ? 220 : 0);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [key, request, page, debounce]);
+
+  // Only the Preview asks for polling. Keep the current results on screen,
+  // and do not reorder a list once the visitor has paged through it.
+  useEffect(() => {
+    if (!data.refreshPreview || failed || page !== 1 || extra > 0) return;
+    const refresh = () => {
+      if (document.visibilityState === 'visible') {
+        setRequest(previous => previous.key === key && previous.page === 1
+          ? { ...previous, retry: previous.retry + 1 } : previous);
+      }
+    };
+    const timer = window.setInterval(refresh, 30_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [data.refreshPreview, failed, page, key, extra]);
 
   const total = Object.values(data.counts).reduce((sum, n) => sum + n, 0);
   return {

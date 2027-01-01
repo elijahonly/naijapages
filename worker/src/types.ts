@@ -38,6 +38,7 @@ export interface Bindings {
 
   // Business discovery feature controls (disabled unless explicitly enabled)
   MARKET_WATCH_ENABLED?: string;
+  MARKET_WATCH_DRY_RUN?: string;
   MARKET_FEEDS?: string;
   DISCOVERY_ENABLED?: string;
   DISCOVERY_SCHEDULER_ENABLED?: string;

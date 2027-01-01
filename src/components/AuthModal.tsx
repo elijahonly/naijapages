@@ -33,6 +33,7 @@ const AuthDialog: React.FC = () => {
     authModalMode,
     authNotice,
     openAuthModal,
+    googleAuthAvailable,
     signInWithGoogle,
     signInWithEmail,
     signUpWithEmail,
@@ -272,6 +273,7 @@ const AuthDialog: React.FC = () => {
           {/* ---- Sign in / sign up ---- */}
           {(mode === 'signin' || mode === 'signup') && (
             <>
+              {googleAuthAvailable && <>
               <button
                 type="button"
                 onClick={handleGoogle}
@@ -313,6 +315,7 @@ const AuthDialog: React.FC = () => {
                   </span>
                 </div>
               </div>
+              </>}
 
               <form onSubmit={handleSubmit} className="space-y-4" noValidate>
                 {isSignUp && (

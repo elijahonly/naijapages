@@ -250,7 +250,7 @@ const GateShell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 );
 
 const SignInCard: React.FC = () => {
-  const { signInWithEmail, signInWithGoogle } = useAuth();
+  const { signInWithEmail, signInWithGoogle, googleAuthAvailable } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -283,6 +283,7 @@ const SignInCard: React.FC = () => {
           </div>
         </div>
         {error && <ErrorNote>{error}</ErrorNote>}
+        {googleAuthAvailable && <>
         <Btn
           variant="outline"
           size="md"
@@ -312,6 +313,7 @@ const SignInCard: React.FC = () => {
           {googleBusy ? 'Connecting to Google…' : 'Continue with Google'}
         </Btn>
         <div className="my-4 text-center text-[11px] uppercase text-slate-400 font-semibold">or</div>
+        </>}
         <form onSubmit={submit} className="space-y-3" noValidate>
           <input type="email" autoComplete="email" placeholder="Email address" value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} aria-label="Email address" />
           <input type="password" autoComplete="current-password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls} aria-label="Password" />

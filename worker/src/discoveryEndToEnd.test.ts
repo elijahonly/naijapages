@@ -2108,7 +2108,7 @@ test('manual 100 m sweep keeps its position as rows disappear and does not publi
   } finally { await ctx.dispose(); }
 });
 
-import { marketLinks, marketOverview, moderateMarket, runMarketWatch } from './services/market/watch';
+import { marketLinks, marketOverview, moderateMarket, previewWatchEnabled, runMarketWatch } from './services/market/watch';
 import { categoryPage, connection, discoverLinks, hour, pageStatus, robotRules, secureUrl, sources as marketSources } from './services/market/sources';
 
 const marketAd='https://jiji.ng/ikeja/mobile-phones/apple-iphone-14-pro-128-gb-silver-aa1234bb5678cc99.html';
@@ -2133,6 +2133,45 @@ test('market watch filters unsafe destinations and honours the source rules and 
   assert.equal(pageStatus(source,marketAd,200,listingHtml+structured('https://jiji.ng/other'))?.state,'live');
   assert.equal(pageStatus(source,marketAd,200,listingHtml+structured(marketAd))?.state,'ended');
   assert.equal(discoverLinks(marketSources[1],'<a href="/infinix-smart-6-plus-9141">Item</a>',allowed)[0].id,'selloff:9141');
+});
+
+test('Preview marketplace checks require explicit opt-in and leave directory dry runs and cooldowns intact', async () => {
+  const ctx = await setupE2ED1({
+    APP_ENV: 'preview', MARKET_WATCH_ENABLED: 'true', DISCOVERY_DRY_RUN: 'true', DISCOVERY_ENABLED: 'false',
+  });
+  try {
+    const env = { ...ctx.env, MARKET_WATCH_DRY_RUN: 'false' };
+    assert.equal(previewWatchEnabled(ctx.env), false);
+    assert.equal(previewWatchEnabled({ ...env, MARKET_WATCH_ENABLED: 'false' }), false);
+    assert.equal(previewWatchEnabled({ ...env, APP_ENV: 'production' }), false);
+    const fixture = async (url: string) => new Response(url.endsWith('/robots.txt')
+      ? 'User-agent: *\nAllow: /' : url === marketAd ? listingHtml : listingIndex);
+    const now = Date.now();
+    assert.equal(await runMarketWatch(ctx.env, undefined, fixture, now), null);
+    assert.equal(await runMarketWatch({ ...env, APP_ENV: 'production' }, undefined, fixture, now), null);
+    const first = await runMarketWatch(env, undefined, fixture, now);
+    assert.equal(first?.source, 'Jiji');
+    assert.equal(first?.active, 1);
+    assert.equal((await marketLinks(env, {})).items.length, 1);
+    await assert.rejects(runMarketWatch(env, 'jiji', fixture, now + 30_000), /cooling down/);
+    await env.DB.prepare('UPDATE discovery_bot_settings SET global_paused=1').run();
+    const tasks: Promise<unknown>[] = [];
+    const execution = { waitUntil(job: Promise<unknown>) { tasks.push(job); } } as ExecutionContext;
+    const read = async (bindings: Bindings, page: number) => {
+      const response = await worker.fetch!(new Request('https://preview.example/api/v1/marketplace/links?view=grid&page='+page), bindings, execution);
+      assert.equal(response.status, 200);
+      return (await response.json() as {data: {refreshPreview?: boolean}}).data.refreshPreview;
+    };
+    assert.equal(await read({...env, APP_ENV: 'production'}, 1), undefined);
+    assert.equal(await read(env, 2), undefined);
+    assert.equal(tasks.length, 0);
+    assert.equal(await read(env, 1), true);
+    assert.equal(tasks.length, 1);
+    await Promise.all(tasks);
+    assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM market_sources WHERE last_run IS NOT NULL').first('n')), 1);
+    assert.equal(ctx.sentMessages.length, 0);
+    assert.equal(env.DISCOVERY_DRY_RUN, 'true');
+  } finally { await ctx.dispose(); }
 });
 
 test('market watch checks before indexing, rejects concurrent runs, hides stale offers, and respects moderation',async()=>{
