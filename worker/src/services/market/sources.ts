@@ -54,7 +54,7 @@ export function secureUrl(value:unknown, host:string) {
 }
 
 // Feeds must be provisioned in the Worker's secrets. No user-submitted fetch URLs.
-export function connection(source:Source, env:Bindings) {
+export function connection(source:Source, env:Pick<Bindings,'MARKET_FEEDS'>) {
   try {
     const feeds = JSON.parse(env.MARKET_FEEDS || '{}');
     const entry = feeds[source.id];

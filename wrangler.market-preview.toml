@@ -1,0 +1,13 @@
+name = "naijapages-market-preview"
+main = "worker/src/previewMarketScheduler.ts"
+compatibility_date = "2026-11-01"
+workers_dev = false
+preview_urls = false
+
+[[d1_databases]]
+binding = "PREVIEW_DB"
+database_name = "naijapages-db-dev"
+database_id = "a2db6253-a02c-47f6-a75c-4c99faba22ae"
+
+[triggers]
+crons = ["*/5 * * * *"]

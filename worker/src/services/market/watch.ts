@@ -24,9 +24,10 @@ const day=24*hour;
 const notPaused="NOT EXISTS (SELECT 1 FROM discovery_bot_settings WHERE id='default' AND global_paused=1)";
 const eligible="paused=0 AND "+notPaused;
 const claimed='EXISTS (SELECT 1 FROM market_sources WHERE id=? AND lease=? AND '+eligible+')';
-export const previewWatchEnabled = (env: Bindings) =>
+type MarketBindings = Pick<Bindings, 'DB' | 'APP_ENV' | 'MARKET_WATCH_ENABLED' | 'MARKET_WATCH_DRY_RUN' | 'DISCOVERY_DRY_RUN' | 'MARKET_FEEDS'>;
+export const previewWatchEnabled = (env: MarketBindings) =>
   env.APP_ENV === 'preview' && env.MARKET_WATCH_ENABLED === 'true' && env.MARKET_WATCH_DRY_RUN === 'false';
-const enabled = (env: Bindings) => env.APP_ENV === 'preview'
+const enabled = (env: MarketBindings) => env.APP_ENV === 'preview'
   ? previewWatchEnabled(env)
   : env.MARKET_WATCH_ENABLED === 'true' && env.DISCOVERY_DRY_RUN !== 'true';
 const live="hidden=0 AND status IN ('live','missing') AND last_seen>=?";
@@ -41,11 +42,11 @@ function cursorOf(row:State,mode:string) {
   return {offset:'',start:0};
 }
 
-export async function runMarketWatch(env:Bindings,manual?:string,fetcher:Fetch=fetch,now=Date.now()) {
+export async function runMarketWatch(env:MarketBindings,manual?:string,fetcher:Fetch=fetch,now=Date.now(),scheduled=false) {
   const beganAt = Date.now();
   // HTTP Preview tasks have a 30s waitUntil window. Leave room for the last
   // fetch (6.5s), request spacing and the D1 batch that releases the lease.
-  const hasTime = () => env.APP_ENV !== 'preview' || Date.now() - beganAt < 17_000;
+  const hasTime = () => env.APP_ENV !== 'preview' || Date.now() - beganAt < (scheduled ? 90_000 : 17_000);
   const {DB:db}=env;
   if(!enabled(env)) {
     if(manual) throw new ValidationError('Marketplace checks are disabled.',409);

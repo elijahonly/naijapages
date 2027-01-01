@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
-import { createAuth } from '../auth';
+import { createAuth, isAuthSecretConfigured } from '../auth';
+import { previewSiteKey, verifyAuthChallenge } from '../lib/turnstile';
 import { checkRateLimit } from '../lib/kv';
 import { jsonError, jsonOk } from '../lib/response';
 import type { AppEnv } from '../types';
@@ -16,6 +17,9 @@ const RATE_LIMITED_POST_PATHS = new Set([
 ]);
 
 const SAFE_OAUTH_ERROR_RE = /^[a-z0-9_' -]{1,64}$/i;
+const EMAIL_REQUIRED = new Set([
+  '/api/auth/sign-up/email', '/api/auth/request-password-reset', '/api/auth/send-verification-email',
+]);
 
 function sanitizeOAuthErrorCode(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
@@ -25,8 +29,13 @@ function sanitizeOAuthErrorCode(raw: string | undefined): string | undefined {
 }
 
 authRoutes.get('/providers', (c) => {
+  c.header('Cache-Control', 'no-store');
   return jsonOk(c, {
-    emailPassword: true,
+    emailPassword: isAuthSecretConfigured(c.env),
+    ...(c.env.APP_ENV === 'preview' && {
+      emailDelivery: Boolean(c.env.RESEND_API_KEY?.trim()),
+      turnstileSiteKey: previewSiteKey(c.env),
+    }),
     google: Boolean(c.env.GOOGLE_CLIENT_ID?.trim() && c.env.GOOGLE_CLIENT_SECRET?.trim()),
     requireVerifiedEmail: c.env.REQUIRE_VERIFIED_EMAIL !== 'false',
   });
@@ -103,16 +112,32 @@ authRoutes.get('/popup-complete', (c) => {
 });
 
 authRoutes.all('/*', async (c) => {
-  if (c.req.method === 'POST' && RATE_LIMITED_POST_PATHS.has(c.req.path)) {
+  const path = c.req.path.replace(/\/+$/, '');
+  const preview = c.env.APP_ENV === 'preview';
+  if (preview && !isAuthSecretConfigured(c.env)) {
+    return c.json({ code: 'AUTH_BACKEND_UNAVAILABLE', message: 'Preview sign-in needs a signing secret.' }, 503);
+  }
+  if (c.req.method === 'POST' && RATE_LIMITED_POST_PATHS.has(path)) {
     const ip =
       c.req.header('cf-connecting-ip') ||
       c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
       'unknown';
-    const rl = await checkRateLimit(c.env.RATE_LIMIT_KV, `auth:${c.req.path}:${ip}`, 20, 60);
+    const rl = await checkRateLimit(c.env.RATE_LIMIT_KV, `auth:${path}:${ip}`, 20, 60);
     c.header('X-RateLimit-Remaining', String(rl.remaining));
     c.header('X-RateLimit-Reset', String(rl.resetAt));
     if (!rl.allowed) {
       return jsonError(c, 429, 'TOO_MANY_REQUESTS', 'Too many authentication attempts. Please wait a minute and try again.');
+    }
+    if (preview && EMAIL_REQUIRED.has(path) && !c.env.RESEND_API_KEY?.trim()) {
+      return c.json({ code: 'EMAIL_UNAVAILABLE', message: 'Email delivery is not configured on this Preview.' }, 503);
+    }
+    if (preview && (c.env.TURNSTILE_SITE_KEY?.trim() || c.env.TURNSTILE_SECRET_KEY?.trim())) {
+      if (!previewSiteKey(c.env)) {
+        return c.json({ code: 'CHALLENGE_UNAVAILABLE', message: 'Preview verification setup is incomplete.' }, 503);
+      }
+      if (!await verifyAuthChallenge(c.env, c.req.header('X-Turnstile-Token'))) {
+        return c.json({ code: 'CHALLENGE_FAILED', message: 'Verification failed. Please try again.' }, 403);
+      }
     }
   }
 

@@ -16,6 +16,8 @@ export const authClient = createAuthClient({
 });
 
 export interface AuthProvidersStatus {
+  emailDelivery?: boolean;
+  turnstileSiteKey?: string | null;
   emailPassword: boolean;
   google: boolean;
   requireVerifiedEmail: boolean;

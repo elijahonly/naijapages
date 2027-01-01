@@ -40,7 +40,7 @@ function parseSafeOrigin(raw: string | undefined): { origin: string; hostname: s
 }
 
 export function isAuthSecretConfigured(env: Bindings): boolean {
-  if (env.APP_ENV !== 'production') return true;
+  if (env.APP_ENV !== 'production' && env.APP_ENV !== 'preview') return true;
   const configuredSecret = env.BETTER_AUTH_SECRET?.trim() || '';
   return (
     configuredSecret.length >= 32 &&
@@ -184,7 +184,7 @@ export function createAuth(env: Bindings, opts: CreateAuthOptions = {}) {
   const configuredSecret = env.BETTER_AUTH_SECRET?.trim() || '';
   if (!isAuthSecretConfigured(env)) {
     throw new Error(
-      'BETTER_AUTH_SECRET must be set to a random 32+ character Cloudflare Worker secret in production.',
+      'BETTER_AUTH_SECRET must be set to a random 32+ character Cloudflare Worker secret in production or preview.',
     );
   }
   const secret = configuredSecret || DEV_FALLBACK_SECRET;
@@ -263,7 +263,7 @@ export function createAuth(env: Bindings, opts: CreateAuthOptions = {}) {
     },
     emailVerification: {
       sendOnSignUp: true,
-      sendOnSignIn: true,
+      sendOnSignIn: env.APP_ENV !== 'preview' || Boolean(env.RESEND_API_KEY?.trim()),
       autoSignInAfterVerification: true,
       expiresIn: 60 * 60, // 1 hour
       async sendVerificationEmail({ user, url, token }) {

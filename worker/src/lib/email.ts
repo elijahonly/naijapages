@@ -129,8 +129,7 @@ export function buildPasswordResetEmail(params: {
 
 /**
  * Sends transactional email via Resend HTTP API (Workers-compatible).
- * In non-production when RESEND_API_KEY is unset, logs a dev console preview
- * instead of failing so local registration and reset flows remain testable.
+ * Only local development may log test links. Never log Preview tokens.
  */
 export async function sendTransactionalEmail(
   env: Bindings,
@@ -145,8 +144,8 @@ export async function sendTransactionalEmail(
   const from = env.EMAIL_FROM?.trim() || 'NaijaPages <noreply@naijapages.com.ng>';
 
   if (!apiKey) {
-    if (env.APP_ENV === 'production') {
-      throw new Error('RESEND_API_KEY is required in production to send transactional emails.');
+    if (env.APP_ENV === 'production' || env.APP_ENV === 'preview') {
+      throw new Error('RESEND_API_KEY is required in production and preview to send transactional emails.');
     }
     console.info(`[mail:dev] ${email.kind} to=${email.to} url=${email.url}`);
     return;

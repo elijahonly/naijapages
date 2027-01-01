@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { isAuthSecretConfigured } from '../auth';
+import { previewSiteKey } from '../lib/turnstile';
 import { jsonError, jsonOk } from '../lib/response';
 import { handleRouteError, readJsonBody } from '../lib/routeHelpers';
 import { optionalAuthMiddleware, requireActiveMember, requireAuth } from '../middleware/auth';
@@ -31,7 +32,8 @@ v1Routes.get('/status', (c) => {
       r2: Boolean(c.env.MEDIA_BUCKET),
       r2Configured: Boolean(c.env.MEDIA_BUCKET),
       kvRateLimit: Boolean(c.env.RATE_LIMIT_KV),
-      turnstileConfigured: Boolean(c.env.TURNSTILE_SECRET_KEY),
+      turnstileConfigured: c.env.APP_ENV === 'preview' ? Boolean(previewSiteKey(c.env)) : Boolean(c.env.TURNSTILE_SECRET_KEY),
+      emailDeliveryConfigured: Boolean(c.env.RESEND_API_KEY?.trim()),
       googleOAuthConfigured: Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET),
       authSecretConfigured: isAuthSecretConfigured(c.env),
     },
