@@ -76,6 +76,53 @@ max_concurrency = 2
 crons = ["0 1 * * *"]
 
 # -----------------------------------------------------------------------------
+# Worker Previews (`npx wrangler preview` targets the top-level naijapages Worker)
+# Set BETTER_AUTH_SECRET and any integration secrets separately in Previews Base.
+# -----------------------------------------------------------------------------
+[previews]
+
+[previews.vars]
+APP_ENV = "preview"
+APP_NAME = "NaijaPages Preview"
+# TODO: Set both origins to the actual HTTPS Preview URL before testing sign-in.
+APP_URL = "https://naijapages-preview.invalid"
+CORS_ORIGINS = "https://naijapages-preview.invalid"
+REQUIRE_VERIFIED_EMAIL = "true"
+R2_PUBLIC_BASE_URL = ""
+MARKET_WATCH_ENABLED = "false"
+DISCOVERY_ENABLED = "false"
+DISCOVERY_SCHEDULER_ENABLED = "false"
+DISCOVERY_DRY_RUN = "true"
+DISCOVERY_MAX_JOBS_PER_RUN = "5"
+DISCOVERY_MAX_ATTEMPTS = "3"
+DISCOVERY_STALE_JOB_TIMEOUT_MS = "900000"
+DISCOVERY_MAX_QUEUED_BACKLOG = "100"
+OSM_OVERPASS_URL = ""
+OSM_SNAPSHOT_FALLBACK = "false"
+OSM_USER_AGENT = "NaijaPagesDiscovery-Preview/1.0"
+OSM_REQUEST_TIMEOUT_MS = "20000"
+OSM_MAX_RESPONSE_BYTES = "5242880"
+GEMINI_MODEL = "gemini-3.1-flash-lite"
+
+[[previews.d1_databases]]
+binding = "DB"
+database_name = "naijapages-db-dev"
+database_id = "<REPLACE_ME>" # TODO: UUID of naijapages-db-dev
+migrations_dir = "worker/migrations"
+
+[[previews.r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "naijapages-media-dev"
+
+[[previews.kv_namespaces]]
+binding = "RATE_LIMIT_KV"
+id = "<REPLACE_ME>" # TODO: ID of the development RATE_LIMIT_KV namespace
+
+[[previews.queues.producers]]
+binding = "DISCOVERY_QUEUE"
+queue = "naijapages-discovery-dev"
+
+# -----------------------------------------------------------------------------
 # Production Environment (`wrangler deploy --env production`)
 # -----------------------------------------------------------------------------
 [env.production]
