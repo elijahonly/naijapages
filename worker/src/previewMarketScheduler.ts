@@ -25,6 +25,8 @@ export default {
       MARKET_WATCH_DRY_RUN: env.MARKET_WATCH_DRY_RUN ?? 'false',
       MARKET_FEEDS: env.MARKET_FEEDS,
     }, undefined, fetch, Date.now(), true));
-    if (result) console.info('[preview-market]', result.source, result.checked, result.active);
+    if (result) console.info('[preview-market]', result.source, {
+      checked: result.checked, active: result.active, rowsWritten: result.rowsWritten,
+    });
   },
 } satisfies ExportedHandler<SchedulerBindings>;

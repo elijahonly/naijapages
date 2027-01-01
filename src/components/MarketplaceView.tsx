@@ -277,7 +277,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       )}
       {web.retryAt && web.retryAt > Date.now() && (
         <p role="status" className="rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
-          This Preview reached its daily database limit. You can still browse saved offers.
+          Marketplace checks have reached their daily write limit. You can still browse saved offers.
           {' '}New checks resume after {new Date(web.retryAt).toLocaleString('en-NG', {
             day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Africa/Lagos',
           })} WAT.

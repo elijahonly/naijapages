@@ -42,7 +42,7 @@ export default function MarketWatch(){
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="max-w-2xl">
         <h2 className="font-extrabold text-lg">Marketplace bot</h2>
-        <p className="text-sm text-slate-600 dark:text-slate-400">Every 5 minutes the bot picks a source that’s due. It can save up to 60 new links and check up to 20 public offers per run. Only confirmed offers appear in the marketplace.</p>
+        <p className="text-sm text-slate-600 dark:text-slate-400">Every 5 minutes the bot picks a source that’s due. It can find up to 60 new links per run and saves unfinished checks for later. Only confirmed offers appear in the marketplace.</p>
       </div>
       <Btn onClick={reload} disabled={!!busy} icon={<RefreshCw size={14}/>}>Refresh</Btn>
     </div>
