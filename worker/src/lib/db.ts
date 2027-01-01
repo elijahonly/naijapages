@@ -7,6 +7,11 @@ export interface DbHealthResult {
   retryAt?: string;
 }
 
+export function d1QuotaResetAt(error: unknown, now = Date.now()): number | null {
+  if (!(error instanceof Error) || !/exceeded D1.*daily row (read|write) limit/i.test(error.message)) return null;
+  return (Math.floor(now / 86_400_000) + 1) * 86_400_000;
+}
+
 /**
  * Verifies D1 connectivity and checks whether the initial migration tables exist.
  */
@@ -47,14 +52,14 @@ export async function checkD1Health(db: D1Database | undefined): Promise<DbHealt
       latencyMs: Date.now() - started,
     };
   } catch (err) {
-    const quota = err instanceof Error && /exceeded D1.*daily row (read|write) limit/i.test(err.message);
+    const quota = d1QuotaResetAt(err);
     return {
       connected: false,
       schemaReady: false,
       tableCount: 0,
       latencyMs: Date.now() - started,
       error: quota ? 'D1 daily row limit reached' : 'D1 check failed',
-      ...(quota ? { retryAt: new Date((Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000).toISOString() } : {}),
+      ...(quota ? { retryAt: new Date(quota).toISOString() } : {}),
     };
   }
 }

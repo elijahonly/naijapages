@@ -9,5 +9,9 @@ binding = "PREVIEW_DB"
 database_name = "naijapages-db-dev"
 database_id = "a2db6253-a02c-47f6-a75c-4c99faba22ae"
 
+[[kv_namespaces]]
+binding = "PREVIEW_KV"
+id = "e0fe5cc7dc0c43a78173d373e2e107cb"
+
 [triggers]
 crons = ["*/5 * * * *"]

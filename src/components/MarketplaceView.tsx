@@ -275,6 +275,14 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       {selectedCondition !== 'All' && (
         <p className="text-sm text-ink-600 dark:text-ink-300">Showing only listings that specify this condition.</p>
       )}
+      {web.retryAt && web.retryAt > Date.now() && (
+        <p role="status" className="rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
+          This Preview reached its daily database limit. You can still browse saved offers.
+          {' '}New checks resume after {new Date(web.retryAt).toLocaleString('en-NG', {
+            day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Africa/Lagos',
+          })} WAT.
+        </p>
+      )}
       {web.failed && (
         <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
           Some offers couldn’t load. You can still browse the available listings.

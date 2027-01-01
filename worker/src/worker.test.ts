@@ -5,6 +5,7 @@ import { createAuth } from './auth';
 import { verifyAuthChallenge } from './lib/turnstile';
 import { sendTransactionalEmail, buildVerificationEmail } from './lib/email';
 import previewScheduler from './previewMarketScheduler';
+import { previewRetryAt } from './services/market/previewQuota';
 import { checkRateLimit, resetMemoryRateLimitStore } from './lib/kv';
 import { normalizeMediaKey } from './lib/r2';
 import { parseAllowedOrigins } from './middleware/cors';
@@ -128,6 +129,31 @@ test('Preview scheduler only checks development D1 on the configured schedule an
   await previewScheduler.scheduled(tick, { PREVIEW_DB });
   assert.equal(queries.length, 1);
   assert.match(queries[0], /market_sources.*global_paused.*lease_until.*next_run/);
+});
+
+test('Preview scheduler and visitor checks share a D1 quota pause that expires at midnight UTC', async () => {
+  const tick = { cron: '*/5 * * * *' } as ScheduledController;
+  const PREVIEW_KV = createMockKv();
+  let tries = 0;
+  const PREVIEW_DB = { prepare() {
+    tries++;
+    throw new Error("D1_ERROR: Your account has exceeded D1's free tier daily row write limit.");
+  } } as unknown as D1Database;
+  await previewScheduler.scheduled(tick, { PREVIEW_DB, PREVIEW_KV });
+  const until = await previewRetryAt(PREVIEW_KV);
+  assert.ok(until && until > Date.now());
+  assert.equal(new Date(until).toISOString().slice(11), '00:00:00.000Z');
+  assert.equal(await previewRetryAt(PREVIEW_KV, until), undefined);
+  await previewScheduler.scheduled(tick, { PREVIEW_DB, PREVIEW_KV });
+  assert.equal(tries, 1);
+  const env = createTestBindings({ APP_ENV: 'preview', RATE_LIMIT_KV: PREVIEW_KV,
+    MARKET_WATCH_ENABLED: 'true', MARKET_WATCH_DRY_RUN: 'false' });
+  env.DB.batch = async () => [{ results: [] }, { results: [] }] as never;
+  const response = await createApp().request('https://preview.example/api/v1/marketplace/links?view=grid', {}, env);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).data.retryAt, until);
+  const broken = { prepare() { throw new Error('invalid schema'); } } as unknown as D1Database;
+  await assert.rejects(previewScheduler.scheduled(tick, { PREVIEW_DB: broken, PREVIEW_KV: createMockKv() }), /invalid schema/);
 });
 
 test('Preview requires a signing secret and does not claim to send mail when unconfigured', async () => {

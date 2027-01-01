@@ -11,6 +11,7 @@ import {
 import type { AppEnv } from '../types';
 
 import { marketLinks, previewWatchEnabled, runMarketWatch } from '../services/market/watch';
+import { deferOnQuota, previewRetryAt } from '../services/market/previewQuota';
 
 export const marketplaceRoutes = new Hono<AppEnv>();
 
@@ -26,11 +27,15 @@ marketplaceRoutes.get('/links', async c => {
     const view = c.req.query('view');
     if (previewWatchEnabled(c.env) && (view === 'preview' || view === 'grid') &&
         (c.req.query('page') ?? '1') === '1') {
-      c.executionCtx.waitUntil(runMarketWatch(c.env).catch(() => {
-        console.warn('[market] Preview check failed. The source lease will expire.');
-      }));
+      const kv = c.env.RATE_LIMIT_KV;
+      const retryAt = await previewRetryAt(kv);
+      if (!retryAt) {
+        c.executionCtx.waitUntil(deferOnQuota(kv, runMarketWatch(c.env)).catch(() => {
+          console.warn('[market] Preview check failed. Any source lease will expire.');
+        }));
+      }
       c.header('Cache-Control', 'no-store');
-      return jsonOk(c, { ...results, refreshPreview: true });
+      return jsonOk(c, { ...results, refreshPreview: true, retryAt });
     }
     return jsonOk(c, results);
   } catch (err) { return handleRouteError(c,err); }

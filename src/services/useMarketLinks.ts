@@ -7,6 +7,7 @@ import type { MarketPage } from './marketWatch';
 interface FeedPage extends MarketPage {
   counts: Record<string, number>;
   refreshPreview?: boolean;
+  retryAt?: number;
 }
 
 const empty: FeedPage = { items: [], more: false, counts: {} };
@@ -54,6 +55,7 @@ export function useMarketLinks(filters?: MarketFilters) {
           return { key, page, failed: false, data: {
             items: [...items.values()], more: next.more, counts: next.counts ?? prior.counts,
             refreshPreview: next.refreshPreview,
+            retryAt: page === 1 ? next.retryAt : prior.retryAt,
           } };
         });
       } catch {
@@ -68,7 +70,7 @@ export function useMarketLinks(filters?: MarketFilters) {
   useEffect(() => {
     if (!data.refreshPreview || failed || page !== 1 || extra > 0) return;
     const refresh = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && (!data.retryAt || Date.now() >= data.retryAt)) {
         setRequest(previous => previous.key === key && previous.page === 1
           ? { ...previous, retry: previous.retry + 1 } : previous);
       }
@@ -79,7 +81,7 @@ export function useMarketLinks(filters?: MarketFilters) {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [data.refreshPreview, failed, page, key, extra]);
+  }, [data.refreshPreview, data.retryAt, failed, page, key, extra]);
 
   const total = Object.values(data.counts).reduce((sum, n) => sum + n, 0);
   return {
