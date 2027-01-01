@@ -107,7 +107,7 @@ GEMINI_MODEL = "gemini-3.1-flash-lite"
 [[previews.d1_databases]]
 binding = "DB"
 database_name = "naijapages-db-dev"
-database_id = "<REPLACE_ME>" # TODO: UUID of naijapages-db-dev
+database_id = "a2db6253-a02c-47f6-a75c-4c99faba22ae"
 migrations_dir = "worker/migrations"
 
 [[previews.r2_buckets]]
@@ -116,7 +116,7 @@ bucket_name = "naijapages-media-dev"
 
 [[previews.kv_namespaces]]
 binding = "RATE_LIMIT_KV"
-id = "<REPLACE_ME>" # TODO: ID of the development RATE_LIMIT_KV namespace
+id = "e0fe5cc7dc0c43a78173d373e2e107cb"
 
 [[previews.queues.producers]]
 binding = "DISCOVERY_QUEUE"
