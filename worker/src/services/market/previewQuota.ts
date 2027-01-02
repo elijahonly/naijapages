@@ -2,8 +2,8 @@ import { d1QuotaResetAt } from '../../lib/db';
 import { ValidationError } from '../../lib/validation';
 
 // Shared by automatic, manual and scheduled public checks in the Preview.
-// Leave headroom for production and other D1 users on the same account.
-export const PREVIEW_PUBLIC_WRITE_BUDGET = 40_000;
+// Leave 85% of the account's 100k daily allowance for other workloads.
+export const PREVIEW_PUBLIC_WRITE_BUDGET = 15_000;
 const day = 86_400_000;
 const budgetTotal = `SELECT coalesce(sum(
   CASE WHEN json_valid(last_result) THEN
