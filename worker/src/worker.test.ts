@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './index';
 import { createAuth } from './auth';
+import { verifyAuthChallenge } from './lib/turnstile';
+import { sendTransactionalEmail, buildVerificationEmail } from './lib/email';
+import previewScheduler from './previewMarketScheduler';
+import { previewRetryAt } from './services/market/previewQuota';
 import { checkRateLimit, resetMemoryRateLimitStore } from './lib/kv';
 import { normalizeMediaKey } from './lib/r2';
 import { parseAllowedOrigins } from './middleware/cors';
@@ -106,6 +110,101 @@ function createTestBindings(overrides: Partial<Bindings> = {}): Bindings {
     ...overrides,
   };
 }
+
+test('Preview scheduler only checks development D1 on the configured schedule and honours pause switches', async () => {
+  const tick = { cron: '*/5 * * * *' } as ScheduledController;
+  const PREVIEW_DB = createMockDb();
+  const prepare = PREVIEW_DB.prepare;
+  const queries: string[] = [];
+  PREVIEW_DB.prepare = (sql: string) => {
+    queries.push(sql);
+    return prepare(sql);
+  };
+  assert.equal('fetch' in previewScheduler, false);
+  await assert.rejects(previewScheduler.scheduled(tick, {} as never), /PREVIEW_DB/);
+  await previewScheduler.scheduled({ ...tick, cron: '0 1 * * *' }, { PREVIEW_DB });
+  await previewScheduler.scheduled(tick, { PREVIEW_DB, MARKET_WATCH_ENABLED: 'false' });
+  await previewScheduler.scheduled(tick, { PREVIEW_DB, MARKET_WATCH_DRY_RUN: 'true' });
+  assert.equal(queries.length, 0);
+  await previewScheduler.scheduled(tick, { PREVIEW_DB });
+  assert.equal(queries.length, 1);
+  assert.match(queries[0], /market_sources.*global_paused.*lease_until.*next_run/);
+});
+
+test('Preview scheduler and visitor checks share a D1 quota pause that expires at midnight UTC', async () => {
+  const tick = { cron: '*/5 * * * *' } as ScheduledController;
+  const PREVIEW_KV = createMockKv();
+  let tries = 0;
+  const PREVIEW_DB = { prepare() {
+    tries++;
+    throw new Error("D1_ERROR: Your account has exceeded D1's free tier daily row write limit.");
+  } } as unknown as D1Database;
+  await previewScheduler.scheduled(tick, { PREVIEW_DB, PREVIEW_KV });
+  const until = await previewRetryAt(PREVIEW_KV);
+  assert.ok(until && until > Date.now());
+  assert.equal(new Date(until).toISOString().slice(11), '00:00:00.000Z');
+  assert.equal(await previewRetryAt(PREVIEW_KV, until), undefined);
+  await previewScheduler.scheduled(tick, { PREVIEW_DB, PREVIEW_KV });
+  assert.equal(tries, 1);
+  const env = createTestBindings({ APP_ENV: 'preview', RATE_LIMIT_KV: PREVIEW_KV,
+    MARKET_WATCH_ENABLED: 'true', MARKET_WATCH_DRY_RUN: 'false' });
+  env.DB.batch = async () => [{ results: [] }, { results: [] }] as never;
+  const response = await createApp().request('https://preview.example/api/v1/marketplace/links?view=grid', {}, env);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).data.retryAt, until);
+  const broken = { prepare() { throw new Error('invalid schema'); } } as unknown as D1Database;
+  await assert.rejects(previewScheduler.scheduled(tick, { PREVIEW_DB: broken, PREVIEW_KV: createMockKv() }), /invalid schema/);
+});
+
+test('Preview requires a signing secret and does not claim to send mail when unconfigured', async () => {
+  const app = createApp();
+  const env = createTestBindings({ APP_ENV: 'preview', APP_URL: 'https://preview.example' });
+  const request = (path: string) => app.request(env.APP_URL + '/api/auth/' + path, { method: 'POST' }, env);
+  assert.throws(() => createAuth(env), /BETTER_AUTH_SECRET/);
+  assert.equal((await request('sign-in/email')).status, 503);
+  env.BETTER_AUTH_SECRET = crypto.randomUUID();
+  const res = await app.request(env.APP_URL + '/api/auth/providers', {}, env);
+  assert.deepEqual((await res.json()).data, {
+    emailPassword: true, emailDelivery: false, turnstileSiteKey: null, google: false, requireVerifiedEmail: true,
+  });
+  for (const route of ['sign-up/email','send-verification-email','request-password-reset']) {
+    const response = await request(route);
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).code, 'EMAIL_UNAVAILABLE');
+  }
+  await assert.rejects(sendTransactionalEmail(env, buildVerificationEmail({
+    appName: 'Preview', to: 'test@example.invalid', url: 'https://preview.example/verify', token: 'test',
+  })), /RESEND_API_KEY/);
+});
+
+test('Preview Turnstile checks both keys, single-use tokens, hostname and action', async () => {
+  const app = createApp();
+  const env = createTestBindings({
+    APP_ENV: 'preview', APP_URL: 'https://preview.example', BETTER_AUTH_SECRET: crypto.randomUUID(),
+    TURNSTILE_SECRET_KEY: 'private-test-value', RESEND_API_KEY: 'test',
+  });
+  const request = (path: string) => app.request(env.APP_URL + '/api/auth/' + path, { method: 'POST' }, env);
+  assert.equal((await request('sign-in/email')).status, 503);
+  env.TURNSTILE_SITE_KEY = 'public-test-value';
+  const providers = await (await app.request(env.APP_URL + '/api/auth/providers', {}, env)).json();
+  assert.equal(providers.data.turnstileSiteKey, env.TURNSTILE_SITE_KEY);
+  assert.equal(JSON.stringify(providers).includes(env.TURNSTILE_SECRET_KEY), false);
+  for (const path of ['sign-in/email', 'sign-in/email/', 'sign-in/social', 'sign-up/email', 'send-verification-email', 'request-password-reset', 'reset-password']) {
+    assert.equal((await request(path)).status, 403);
+  }
+  const verify = (hostname: string, action: string, success: boolean) =>
+    verifyAuthChallenge(env, 'example', async (url, init) => {
+      assert.equal(url, 'https://challenges.cloudflare.com/turnstile/v0/siteverify');
+      assert.equal(init?.method, 'POST');
+      assert.equal((init?.body as URLSearchParams).get('response'), 'example');
+      return Response.json({ success, hostname, action });
+    });
+  assert.equal(await verify('preview.example', 'auth', true), true);
+  assert.equal(await verify('other.example', 'auth', true), false);
+  assert.equal(await verify('preview.example', 'other', true), false);
+  assert.equal(await verify('preview.example', 'auth', false), false);
+  assert.equal(await verifyAuthChallenge(env, 'example', async () => { throw Error('offline'); }), false);
+});
 
 test('normalizeMediaKey rejects traversal and accepts safe nested keys', () => {
   assert.equal(normalizeMediaKey('businesses/123/logo.webp'), 'businesses/123/logo.webp');

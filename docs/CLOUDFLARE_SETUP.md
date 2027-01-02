@@ -6,6 +6,15 @@ This document describes the Cloudflare Workers + D1 + R2 + KV backend infrastruc
 
 ---
 
+## Branch Preview sign-in
+
+Use the branch Preview's **Settings → Runtime variables and secrets**. Store secret values encrypted, separately from production. Check the deployed settings at `/api/v1/status` and `/api/auth/providers` after each Preview deployment.
+
+- Set a unique, random `BETTER_AUTH_SECRET` of at least 32 characters. Changing it invalidates existing Preview sessions. A missing secret disables Preview authentication.
+- Configure `RESEND_API_KEY` and an approved `EMAIL_FROM` sender for email verification and password recovery. Until delivery is configured, existing verified users can still sign in. The Preview does not log verification or reset links.
+- For Google sign-in, configure a Preview OAuth client with the exact redirect URI `https://codex-marketplace-startup-cache-naijapages.elijahonlyn.workers.dev/api/auth/callback/google`. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` together.
+- Optional Turnstile protection uses the runtime public `TURNSTILE_SITE_KEY` and encrypted `TURNSTILE_SECRET_KEY` for a widget restricted to the branch hostname. Leave both unset to keep it inactive. Setting only one blocks affected requests until the pair is complete. The server checks the hostname and the `auth` action for sign-in, registration, verification email requests and password resets.
+
 ## 1. Backend Architecture
 
 ```text

@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ACCOUNT_BANNED_EVENT, AUTH_EXPIRED_EVENT } from '../lib/apiClient';
 import { authClient, fetchAuthProviders } from '../lib/authClient';
+import { challengeOptions } from '../lib/turnstile';
 import { REQUIRE_VERIFIED_EMAIL } from '../lib/config';
 import { AuthServiceError, logError } from '../lib/errors';
 import {
@@ -77,6 +78,7 @@ interface AuthContextType {
   resetToken: string | null;
   /** Whether the backend currently has Google OAuth credentials configured (`null` while checking). */
   googleAuthAvailable: boolean | null;
+  emailDeliveryAvailable: boolean;
 
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, pass: string) => Promise<void>;
@@ -163,6 +165,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [emailVerified, setEmailVerified] = useState(false);
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
   const [resetToken, setResetToken] = useState<string | null>(null);
+  const [emailDeliveryAvailable, setEmailDeliveryAvailable] = useState(true);
+  const [turnstileKey, setTurnstileKey] = useState<string | null>(null);
   const [googleAuthAvailable, setGoogleAuthAvailable] = useState<boolean | null>(null);
 
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -178,7 +182,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let active = true;
     void fetchAuthProviders()
       .then((providers) => {
-        if (active) setGoogleAuthAvailable(Boolean(providers.google));
+        if (!active) return;
+        setGoogleAuthAvailable(Boolean(providers.google));
+        setEmailDeliveryAvailable(providers.emailDelivery !== false);
+        setTurnstileKey(providers.turnstileSiteKey ?? null);
       })
       .catch(() => {
         if (active) setGoogleAuthAvailable(null);
@@ -439,9 +446,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             errorCallbackURL: '/?auth=oauth-error',
           };
 
+    const fetchOptions = await challengeOptions(turnstileKey);
     let res;
     try {
       res = await authClient.signIn.social({
+        fetchOptions,
         provider: 'google',
         callbackURL,
         newUserCallbackURL,
@@ -585,9 +594,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!cleaned) {
       throw new AuthServiceError('INVALID_EMAIL', 'Please enter a valid email address.');
     }
+    const fetchOptions = await challengeOptions(turnstileKey);
     let res;
     try {
       res = await authClient.signIn.email({
+        fetchOptions,
         email: cleaned,
         password: pass,
       });
@@ -626,9 +637,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     const cleanName = cleanText(name ?? '', 100) || cleaned.split('@')[0] || 'Naija Explorer';
 
+    const fetchOptions = await challengeOptions(turnstileKey);
     let res;
     try {
       res = await authClient.signUp.email({
+        fetchOptions,
         email: cleaned,
         password: pass,
         name: cleanName,
@@ -654,9 +667,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!cleaned) {
       throw new AuthServiceError('INVALID_EMAIL', 'Please enter a valid email address.');
     }
+    const fetchOptions = await challengeOptions(turnstileKey);
     let res;
     try {
       res = await authClient.requestPasswordReset({
+        fetchOptions,
         email: cleaned,
         redirectTo: buildCallbackUrl({ auth: 'reset-password' }),
       });
@@ -674,9 +689,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!token) {
       throw new AuthServiceError('INVALID_TOKEN', 'Missing password reset token.');
     }
+    const fetchOptions = await challengeOptions(turnstileKey);
     let res;
     try {
       res = await authClient.resetPassword({
+        fetchOptions,
         newPassword,
         token,
       });
@@ -695,9 +712,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!targetEmail) {
       throw new AuthServiceError('INVALID_EMAIL', 'Sign in or enter your email address first.');
     }
+    const fetchOptions = await challengeOptions(turnstileKey);
     let res;
     try {
       res = await authClient.sendVerificationEmail({
+        fetchOptions,
         email: targetEmail,
         callbackURL: buildCallbackUrl({ auth: 'verified' }),
       });
@@ -785,6 +804,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pendingVerificationEmail,
       resetToken,
       googleAuthAvailable,
+      emailDeliveryAvailable,
       signInWithGoogle,
       signInWithEmail,
       signUpWithEmail,
@@ -816,6 +836,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pendingVerificationEmail,
       resetToken,
       googleAuthAvailable,
+      emailDeliveryAvailable,
+      turnstileKey,
       isAuthModalOpen,
       authModalMode,
       authNotice,

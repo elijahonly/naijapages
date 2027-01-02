@@ -2108,8 +2108,9 @@ test('manual 100 m sweep keeps its position as rows disappear and does not publi
   } finally { await ctx.dispose(); }
 });
 
-import { marketLinks, marketOverview, moderateMarket, runMarketWatch } from './services/market/watch';
-import { categoryPage, connection, discoverLinks, hour, pageStatus, robotRules, secureUrl, sources as marketSources } from './services/market/sources';
+import { marketLinks, marketOverview, moderateMarket, previewWatchEnabled, runMarketWatch } from './services/market/watch';
+import { deferOnQuota, PREVIEW_PUBLIC_WRITE_BUDGET, previewRetryAt } from './services/market/previewQuota';
+import { categoryPage, connection, discoverLinks, hour, pageStatus, readSiteRules, robotRules, secureUrl, sources as marketSources } from './services/market/sources';
 
 const marketAd='https://jiji.ng/ikeja/mobile-phones/apple-iphone-14-pro-128-gb-silver-aa1234bb5678cc99.html';
 const listingHtml='<title>Phone ▷ Price: ₦ 325,000 on Jiji.ng</title><link href="'+marketAd+'" rel="canonical">Show contact';
@@ -2133,6 +2134,45 @@ test('market watch filters unsafe destinations and honours the source rules and 
   assert.equal(pageStatus(source,marketAd,200,listingHtml+structured('https://jiji.ng/other'))?.state,'live');
   assert.equal(pageStatus(source,marketAd,200,listingHtml+structured(marketAd))?.state,'ended');
   assert.equal(discoverLinks(marketSources[1],'<a href="/infinix-smart-6-plus-9141">Item</a>',allowed)[0].id,'selloff:9141');
+});
+
+test('Preview marketplace checks require explicit opt-in and leave directory dry runs and cooldowns intact', async () => {
+  const ctx = await setupE2ED1({
+    APP_ENV: 'preview', MARKET_WATCH_ENABLED: 'true', DISCOVERY_DRY_RUN: 'true', DISCOVERY_ENABLED: 'false',
+  });
+  try {
+    const env = { ...ctx.env, MARKET_WATCH_DRY_RUN: 'false' };
+    assert.equal(previewWatchEnabled(ctx.env), false);
+    assert.equal(previewWatchEnabled({ ...env, MARKET_WATCH_ENABLED: 'false' }), false);
+    assert.equal(previewWatchEnabled({ ...env, APP_ENV: 'production' }), false);
+    const fixture = async (url: string) => new Response(url.endsWith('/robots.txt')
+      ? 'User-agent: *\nAllow: /' : url === marketAd ? listingHtml : listingIndex);
+    const now = Date.now();
+    assert.equal(await runMarketWatch(ctx.env, undefined, fixture, now), null);
+    assert.equal(await runMarketWatch({ ...env, APP_ENV: 'production' }, undefined, fixture, now), null);
+    const first = await runMarketWatch(env, undefined, fixture, now);
+    assert.equal(first?.source, 'Jiji');
+    assert.equal(first?.active, 1);
+    assert.equal((await marketLinks(env, {})).items.length, 1);
+    await assert.rejects(runMarketWatch(env, 'jiji', fixture, now + 30_000), /cooling down/);
+    await env.DB.prepare('UPDATE discovery_bot_settings SET global_paused=1').run();
+    const tasks: Promise<unknown>[] = [];
+    const execution = { waitUntil(job: Promise<unknown>) { tasks.push(job); } } as ExecutionContext;
+    const read = async (bindings: Bindings, page: number) => {
+      const response = await worker.fetch!(new Request('https://preview.example/api/v1/marketplace/links?view=grid&page='+page), bindings, execution);
+      assert.equal(response.status, 200);
+      return (await response.json() as {data: {refreshPreview?: boolean}}).data.refreshPreview;
+    };
+    assert.equal(await read({...env, APP_ENV: 'production'}, 1), undefined);
+    assert.equal(await read(env, 2), undefined);
+    assert.equal(tasks.length, 0);
+    assert.equal(await read(env, 1), true);
+    assert.equal(tasks.length, 1);
+    await Promise.all(tasks);
+    assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM market_sources WHERE last_run IS NOT NULL').first('n')), 1);
+    assert.equal(ctx.sentMessages.length, 0);
+    assert.equal(env.DISCOVERY_DRY_RUN, 'true');
+  } finally { await ctx.dispose(); }
 });
 
 test('market watch checks before indexing, rejects concurrent runs, hides stale offers, and respects moderation',async()=>{
@@ -2210,6 +2250,10 @@ test('market feed advances only on valid snapshots and handles withdrawals, pric
     assert.equal((await marketLinks(env,{})).items.length,0);
     await page({items:[{...item,availability:'sold'}],complete:true},24);
     assert.equal((await marketOverview(env)).sources.find(s=>s.id==='jumia')?.ended,2);
+    const repeated=await page({items:[{...item,availability:'sold'}],complete:true},31);
+    assert.equal(repeated!.rowsWritten,2,'unchanged withdrawn offers only need the lease and release writes');
+    await page({items:[item],complete:true},38);
+    assert.equal((await marketLinks(env,{})).items.length,1,'restocked offers become visible again');
   } finally {await ctx.dispose();}
 });
 
@@ -2324,6 +2368,7 @@ test('market watch checks 20 of 60 new links, drains saved links and reserves ca
     assert.equal(first!.found,60);
     assert.equal(first!.checked,20);
     assert.equal(first!.active,20);
+    assert.ok(first!.rowsWritten <= 122, 'only 20 checked offers plus the two source writes');
     const stats = (await marketOverview(env)).sources.find(s=>s.id==='jiji')!;
     assert.equal(stats.queued,40);
     assert.equal(stats.active,20);
@@ -2340,6 +2385,112 @@ test('market watch checks 20 of 60 new links, drains saved links and reserves ca
     assert.equal((await marketOverview(env)).sources.find(s=>s.id==='jiji')!.active,48);
     assert.equal(await env.DB.prepare("SELECT count(*) AS n FROM market_links WHERE misses>0").first('n'),0);
   } finally {await ctx.dispose();}
+});
+
+test('scheduled Preview verifies 60 distinct offers in two batches without indexed staging writes', async () => {
+  const ctx = await setupE2ED1({
+    APP_ENV:'preview', MARKET_WATCH_ENABLED:'true', MARKET_WATCH_DRY_RUN:'false', DISCOVERY_DRY_RUN:'true',
+  });
+  const {env} = ctx;
+  const now = Date.now();
+  const ads = Array.from({length:60}, (_,i) => marketAd.replace('cc99','cc'+String(i).padStart(2,'0')));
+  const index = ads.map(ad => '<a href="'+ad+'">Phone</a>').join('');
+  const visits: string[] = [];
+  const fake = async (url:string) => {
+    if (url.endsWith('/robots.txt')) return new Response('User-agent: *\nAllow: /');
+    if (!url.endsWith('.html')) return new Response(index);
+    visits.push(url);
+    return new Response(listingHtml.replace(marketAd,url));
+  };
+  const run = (hourOffset:number) => runMarketWatch(env,'jiji',fake,now+hourOffset*hour,true);
+  try {
+    const first = await run(0);
+    assert.equal(first?.checked,30);
+    assert.equal(first?.active,30);
+    assert.equal(first?.found,60);
+    assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM market_links').first('n'),30);
+    const report = (await marketOverview(env)).sources.find(s=>s.id==='jiji')!;
+    assert.deepEqual([report.active,report.queued,report.total],[30,30,60]);
+    assert.equal(report.result.estimatedWrites,first?.rowsWritten);
+    assert.equal((await marketLinks(env,{source:'jiji',view:'grid'})).counts?.['Phones & Tablets'],30);
+    const second = await run(1);
+    assert.equal(second?.found,0);
+    assert.equal(second?.active,30);
+    assert.equal(new Set(visits).size,60);
+    assert.equal(visits.length,60);
+    assert.ok(first!.rowsWritten + second!.rowsWritten <= 364);
+    const empty = await run(2);
+    assert.equal(empty?.rowsWritten,2);
+    assert.equal(empty?.checked,0);
+    assert.equal((await run(26))?.checked,20,'extra slots only apply to new offers');
+  } finally { await ctx.dispose(); }
+});
+
+test('Preview marketplace reserves writes across sources and resumes at midnight UTC', async () => {
+  const ctx = await setupE2ED1({
+    APP_ENV:'preview', MARKET_WATCH_ENABLED:'true', MARKET_WATCH_DRY_RUN:'false', DISCOVERY_DRY_RUN:'true',
+  });
+  const {env} = ctx;
+  const day = 24*hour;
+  const writeDay = Math.floor(Date.now()/day);
+  const now = writeDay*day + hour;
+  const reset = (writeDay+1)*day;
+  let requests = 0;
+  const fake = async () => {
+    requests++;
+    return new Response('User-agent: *\nAllow: /');
+  };
+  const run = (id:string,time:number,scheduled=true) => runMarketWatch(env,id,fake,time,scheduled);
+  try {
+    await env.DB.prepare("UPDATE market_sources SET last_result=? WHERE id='jumia'")
+      .bind(JSON.stringify({writeDay,estimatedWrites:PREVIEW_PUBLIC_WRITE_BUDGET-182})).run();
+    await env.DB.prepare("UPDATE market_sources SET lease_until=? WHERE id='kusnap'").bind(now+1000).run();
+    assert.equal(await run('jiji',now),null,'an in-flight batch reserves its worst-case cost');
+    assert.equal(requests,0);
+    const first = await run('jiji',now+1001);
+    assert.equal(first?.rowsWritten,2);
+    const before = requests;
+    assert.ok(before > 0);
+    await assert.rejects(run('payporte',now+1002),/write budget/);
+    assert.equal(await deferOnQuota(env.RATE_LIMIT_KV,run('payporte',now+1003)),null);
+    assert.equal(requests,before,'no provider requests when a full batch cannot fit');
+    assert.equal(await env.DB.prepare("SELECT lease FROM market_sources WHERE id='payporte'").first('lease'),null);
+    assert.equal(await previewRetryAt(env.RATE_LIMIT_KV,now),reset);
+    assert.equal(await previewRetryAt(env.RATE_LIMIT_KV,reset),undefined);
+    assert.equal((await run('payporte',reset))?.rowsWritten,2);
+  } finally { await ctx.dispose(); }
+});
+
+test('pending marketplace links remain private, searchable by admins and safe to hide during a check', async () => {
+  const ctx = await setupE2ED1({MARKET_WATCH_ENABLED:'true'});
+  const {env} = ctx;
+  const now = Date.now();
+  const ads = Array.from({length:21},(_,i) => marketAd.replace('cc99','cc'+String(i).padStart(2,'0')));
+  const index = ads.map(ad => '<a href="'+ad+'">Phone</a>').join('');
+  const id = 'jiji:aa1234bb5678cc20';
+  let hide = false;
+  const fake = async (url:string) => {
+    if (url.endsWith('/robots.txt')) return new Response('User-agent: *\nAllow: /');
+    if (!url.endsWith('.html')) return new Response(index);
+    if (hide && url===ads[20]) await moderateMarket(env,ADMIN_ACTOR,{id,action:'hide'});
+    return new Response(listingHtml.replace(marketAd,url));
+  };
+  try {
+    await runMarketWatch(env,'jiji',fake,now);
+    const adminPage = await marketLinks(env,{source:'jiji',query:'Ikeja',page:2},true);
+    assert.equal(adminPage.items.find(item=>item.id===id)?.status,'queued');
+    assert.ok(!(await marketLinks(env,{view:'grid'})).items.some(item=>item.id===id));
+    hide = true;
+    await runMarketWatch(env,'jiji',fake,now+hour);
+    assert.equal(await env.DB.prepare('SELECT hidden FROM market_links WHERE id=?').bind(id).first('hidden'),1);
+    assert.ok(!(await marketLinks(env,{view:'grid'})).items.some(item=>item.id===id));
+    const report = (await marketOverview(env)).sources.find(s=>s.id==='jiji')!;
+    assert.deepEqual([report.active,report.queued,report.total],[20,0,21]);
+    hide = false;
+    await moderateMarket(env,ADMIN_ACTOR,{id,action:'restore'});
+    assert.equal((await runMarketWatch(env,'jiji',fake,now+2*hour))?.active,1);
+    assert.equal((await marketLinks(env,{view:'grid'})).items.length,21);
+  } finally { await ctx.dispose(); }
 });
 
 test('market watch isolates a redirect, stops on rate limiting and resumes its saved queue',async()=>{
@@ -2398,4 +2549,112 @@ test('market watch honours a denied rules request, then checks saved offers befo
     assert.equal((await marketLinks(env,{})).items.length,1);
     assert.equal(await env.DB.prepare("SELECT cursor FROM market_sources WHERE id='jiji'").first('cursor'),'');
   } finally { await ctx.dispose(); }
+});
+
+test('Jiji reuses only explicitly fresh rules and never falls back to expired permissions',async()=>{
+  const jiji=marketSources.find(s=>s.id==='jiji')!;
+  const now=Date.now();
+  let hits=0;
+  const allowed=async(url:string,init:RequestInit)=>{
+    hits++;
+    assert.equal(url,'https://jiji.ng/robots.txt');
+    const headers=new Headers(init.headers);
+    assert.match(headers.get('user-agent')!,/^NaijaPagesBot/);
+    assert.match(headers.get('accept')!,/^text\/plain/);
+    return new Response('User-agent: *\nDisallow: /cars',{headers:{'Cache-Control':'public, max-age=3600',Age:'30'}});
+  };
+  const first=await readSiteRules(jiji,allowed,now);
+  assert.equal(first.cached?.expires,now+3570000);
+  const cached=await readSiteRules(jiji,allowed,now+1000,first.cached);
+  assert.equal(hits,1);
+  assert.equal(cached.allowed(new URL('https://jiji.ng/cars')),false);
+  await assert.rejects(readSiteRules(jiji,async()=>new Response('',{status:403}),now+3570000,first.cached),/403/);
+  for(const policy of ['no-store, max-age=60','private, max-age=60','no-cache','max-age=0','']) {
+    const rules=await readSiteRules(jiji,async()=>new Response('User-agent: *\nAllow: /',{headers:{'Cache-Control':policy}}),now);
+    assert.equal(rules.cached,undefined);
+  }
+});
+
+test('Jiji resumes gradually after a 403 without publishing unchecked offers or losing queued work',async()=>{
+  const ctx=await setupE2ED1({APP_ENV:'preview',MARKET_WATCH_ENABLED:'true',MARKET_WATCH_DRY_RUN:'false'});
+  const {env}=ctx;
+  const now=Date.now();
+  const ads=Array.from({length:30},(_,i)=>marketAd.replace('cc99','cc'+String(i).padStart(2,'0')));
+  let rules=0,products=0,scans=0;
+  const fake=async(url:string)=>{
+    if(url.endsWith('/robots.txt')) {
+      rules++;
+      return new Response('User-agent: *\nAllow: /',{headers:{'Cache-Control':'max-age=7200'}});
+    }
+    if (!url.endsWith('.html')) {
+      scans++;
+      return new Response(ads.map(ad=>'<a href="'+ad+'">ad</a>').join(''));
+    }
+    if (++products===1) return new Response('Access denied',{status:403,headers:{'Retry-After':'25200'}});
+    return new Response(listingHtml.replace(marketAd,url));
+  };
+  const run=(hours:number)=>runMarketWatch(env,'jiji',fake,now+hours*hour,true);
+  try {
+    const denied=await run(0);
+    assert.match(denied!.note,/403/);
+    assert.equal(denied?.rowsWritten,2);
+    assert.equal(products,1);
+    assert.equal((await marketOverview(env)).sources.find(s=>s.id==='jiji')!.queued,30);
+    assert.equal((await marketLinks(env,{})).items.length,0);
+    await assert.rejects(run(6),/cooling down/);
+    const before=scans;
+    assert.equal((await run(7))?.active,4);
+    assert.equal(rules,2,'denial invalidates even successful cached rules');
+    assert.equal((await run(7.5))?.active,8);
+    assert.equal((await run(8))?.active,16);
+    assert.equal(scans,before,'no more catalogue requests while the backlog fills recovery batches');
+    assert.equal(rules,2);
+    assert.equal((await run(8.5))?.active,2);
+    assert.equal((await marketOverview(env)).sources.find(s=>s.id==='jiji')!.active,30);
+  } finally {await ctx.dispose();}
+});
+
+test('Selloff recognises current card URLs, primary price and enabled seller actions',()=>{
+  const source=marketSources.find(s=>s.id==='selloff')!;
+  const url='https://selloff.ng/iphone-12-pro-max-13024';
+  const cards=['iphone-12-pro-max-13024','iphone-12-pro-max-13024','infinix-smart-20','iphone-20','dell-latitude-3190-2in1'];
+  const page=categoryPage(source,0);
+  assert.equal(page.href,'https://selloff.ng/products');
+  const found=discoverLinks(source,cards.map(s=>'<a class="product-card-stretched-link" href="/'+s+'"> Item </a>').join('')+
+    '<a href="/iphone-17">Unrelated navigation</a>',()=>true,page);
+  assert.deepEqual(found.map(r=>r.id),['selloff:13024','selloff:infinix-smart-20','selloff:iphone-20','selloff:dell-latitude-3190-2in1']);
+  const html='<title>iPhone 12 Pro max | Selloff.ng</title><h1 class="product-title">iPhone 12 Pro max</h1>'+
+    '<span class="final-price">₦380,000.00</span><span class="original-price">₦450,000.00</span>'+
+    '<button>Send Message to Seller</button><button>Report as Unavailable</button>';
+  assert.deepEqual(pageStatus(source,url,200,html),{state:'live',price:380000});
+  assert.equal(pageStatus(source,url,200,html.replace('<button>','<button disabled>')),null);
+  assert.equal(pageStatus(source,url,200,html.replace('final-price','old-price')),null);
+  assert.equal(pageStatus(source,url,200,html.replace('<button>','<h2>Related products</h2><button>')),null);
+  assert.equal(pageStatus(source,url,200,'<link rel="canonical" href="https://selloff.ng/other">'+html),null);
+  assert.equal(pageStatus(source,'https://selloff.ng/iphone-14',200,html),null);
+  assert.equal(pageStatus(source,url,200,'<div id="root"></div>'),null);
+});
+
+test('Konga requires an explicit connection and imports an approved feed without scraping',async()=>{
+  const ctx=await setupE2ED1({MARKET_WATCH_ENABLED:'true'});
+  const {env}=ctx;
+  const now=Date.now();
+  const product='https://www.konga.com/product/vivobook-laptop-6855237';
+  let calls=0;
+  const fake=async(url:string,init:RequestInit)=>{
+    calls++;
+    assert.equal(url,'https://affiliate.konga.com/test-catalogue');
+    assert.equal(new Headers(init.headers).get('accept'),'application/json');
+    return Response.json({complete:true,items:[{id:'6855237',title:'Vivobook Laptop',category:'Electronics & Appliances',
+      price:500000,currency:'NGN',availability:'in_stock',url:product}]});
+  };
+  try {
+    await assert.rejects(runMarketWatch(env,'konga',fake,now),/awaiting a feed/);
+    assert.equal(calls,0);
+    const configured={...env,MARKET_FEEDS:JSON.stringify({konga:{url:'https://affiliate.konga.com/test-catalogue'}})};
+    assert.equal((await runMarketWatch(configured,'konga',fake,now))?.active,1);
+    assert.equal(calls,1);
+    assert.equal((await marketLinks(configured,{source:'konga'})).items[0].url,product);
+    assert.equal((await marketLinks(env,{source:'konga'})).items.length,0);
+  } finally {await ctx.dispose();}
 });

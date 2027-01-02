@@ -16,14 +16,14 @@ export function buildCsp(authDomain: string, opts: { frameAncestors?: boolean } 
   const directives = [
     "default-src 'self'",
     // Firebase Auth's pop-up flow loads Google's gapi script; reCAPTCHA is only used if App Check is switched on.
-    "script-src 'self' https://apis.google.com https://www.gstatic.com https://www.google.com https://www.recaptcha.net",
+    "script-src 'self' https://apis.google.com https://www.gstatic.com https://www.google.com https://www.recaptcha.net https://challenges.cloudflare.com",
     // Inline styles are needed by React's style props and Tailwind-generated rules.
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
     // Members paste image links from anywhere, so images may come from any https host.
     "img-src 'self' data: blob: https:",
-    `connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com${auth} https://www.google.com https://www.recaptcha.net`,
-    `frame-src 'self' https://*.firebaseapp.com${auth} https://accounts.google.com https://apis.google.com https://maps.google.com https://www.google.com https://www.recaptcha.net`,
+    `connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com${auth} https://www.google.com https://www.recaptcha.net https://challenges.cloudflare.com`,
+    `frame-src 'self' https://*.firebaseapp.com${auth} https://accounts.google.com https://apis.google.com https://maps.google.com https://www.google.com https://www.recaptcha.net https://challenges.cloudflare.com`,
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",

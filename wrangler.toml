@@ -76,6 +76,55 @@ max_concurrency = 2
 crons = ["0 1 * * *"]
 
 # -----------------------------------------------------------------------------
+# Worker Previews (`npx wrangler preview` targets the top-level naijapages Worker)
+# Set BETTER_AUTH_SECRET and any integration secrets separately in Previews Base.
+# -----------------------------------------------------------------------------
+[previews]
+
+[previews.vars]
+APP_ENV = "preview"
+APP_NAME = "NaijaPages Preview"
+# Use this branch's stable Preview origin for sign-in and CORS.
+APP_URL = "https://codex-marketplace-startup-cache-naijapages.elijahonlyn.workers.dev"
+CORS_ORIGINS = "https://codex-marketplace-startup-cache-naijapages.elijahonlyn.workers.dev"
+REQUIRE_VERIFIED_EMAIL = "true"
+R2_PUBLIC_BASE_URL = ""
+# Only the marketplace may fetch live offers. Keep business discovery in dry-run.
+MARKET_WATCH_ENABLED = "true"
+MARKET_WATCH_DRY_RUN = "false"
+DISCOVERY_ENABLED = "false"
+DISCOVERY_SCHEDULER_ENABLED = "false"
+DISCOVERY_DRY_RUN = "true"
+DISCOVERY_MAX_JOBS_PER_RUN = "5"
+DISCOVERY_MAX_ATTEMPTS = "3"
+DISCOVERY_STALE_JOB_TIMEOUT_MS = "900000"
+DISCOVERY_MAX_QUEUED_BACKLOG = "100"
+OSM_OVERPASS_URL = ""
+OSM_SNAPSHOT_FALLBACK = "false"
+OSM_USER_AGENT = "NaijaPagesDiscovery-Preview/1.0"
+OSM_REQUEST_TIMEOUT_MS = "20000"
+OSM_MAX_RESPONSE_BYTES = "5242880"
+GEMINI_MODEL = "gemini-3.1-flash-lite"
+
+[[previews.d1_databases]]
+binding = "DB"
+database_name = "naijapages-db-dev"
+database_id = "a2db6253-a02c-47f6-a75c-4c99faba22ae"
+migrations_dir = "worker/migrations"
+
+[[previews.r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "naijapages-media-dev"
+
+[[previews.kv_namespaces]]
+binding = "RATE_LIMIT_KV"
+id = "e0fe5cc7dc0c43a78173d373e2e107cb"
+
+[[previews.queues.producers]]
+binding = "DISCOVERY_QUEUE"
+queue = "naijapages-discovery-dev"
+
+# -----------------------------------------------------------------------------
 # Production Environment (`wrangler deploy --env production`)
 # -----------------------------------------------------------------------------
 [env.production]

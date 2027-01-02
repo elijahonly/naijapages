@@ -42,7 +42,7 @@ export default function MarketWatch(){
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="max-w-2xl">
         <h2 className="font-extrabold text-lg">Marketplace bot</h2>
-        <p className="text-sm text-slate-600 dark:text-slate-400">Every 5 minutes the bot picks a source that’s due. It can save up to 60 new links and check up to 20 public offers per run. Only confirmed offers appear in the marketplace.</p>
+        <p className="text-sm text-slate-600 dark:text-slate-400">Every 5 minutes the bot picks a source that’s due. It can find up to 60 new links per run and saves unfinished checks for later. Only confirmed offers appear in the marketplace.</p>
       </div>
       <Btn onClick={reload} disabled={!!busy} icon={<RefreshCw size={14}/>}>Refresh</Btn>
     </div>
@@ -53,12 +53,16 @@ export default function MarketWatch(){
       {ready.map(s=><Card key={s.id} className="p-4 space-y-3 min-w-0">
         <div className="flex justify-between items-center gap-2 flex-wrap">
           <h3 className="font-extrabold">{s.name}</h3>
-          <Badge tone={s.paused?'amber':s.active?'green':'slate'}>{s.paused?'Paused':s.mode==='feed'?'Approved feed':s.active?'Public links':s.last?'No visible offers':'Awaiting first check'}</Badge>
+          {s.paused ? <Badge tone="amber">Paused</Badge> :
+            s.result?.note.includes('HTTP 403') ? <Badge tone="amber">Access denied</Badge> :
+            s.result?.note.includes('HTTP 429') ? <Badge tone="amber">Rate limited</Badge> :
+            <Badge tone={s.active?'green':'slate'}>{s.mode==='feed'?'Approved feed':s.active?'Public links':s.last?'No visible offers':'Awaiting first check'}</Badge>}
         </div>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{[[s.active,'Visible'],[s.queued ?? 0,'Awaiting checks'],[s.total,'Tracked'],[s.ended,'Ended']].map(([n,label])=>
           <div key={label}><b className="text-xl tabular-nums">{n}</b><p className={detail}>{label}</p></div>)}</div>
         <div className={detail}>
           {s.result && <p className="font-semibold text-slate-700 dark:text-slate-200">{s.result.note} {message(s.result)}</p>}
+          {s.id==='jiji' && s.result?.note.includes('HTTP 403') && <a href="https://jiji.ng/faq" target="_blank" rel="noopener noreferrer" className="underline">Contact Jiji about bot access</a>}
           <p>{s.last?'Last run '+formatDate(s.last):'Waiting for first check'}</p>
           {!s.paused && data.enabled && <p>{s.next>Date.now()?'Next eligible '+formatDate(s.next):'Ready for the next check'}</p>}
         </div>
@@ -76,6 +80,7 @@ export default function MarketWatch(){
           <strong>{s.name}</strong> — {s.mode==='invalid'?'Check the feed configuration.':
             s.id==='konga'?'Needs a provider feed or permission to index public listings.':
             s.id==='shop_later'?'Confirm the official website and catalogue feed.':'Needs a provider feed.'}
+          {s.id==='konga' && s.mode==='pending' && <> <a href="https://affiliate.konga.com/contact-us" target="_blank" rel="noopener noreferrer" className="underline">Contact Konga Affiliates</a></>}
         </li>)}
       </ul>
     </Card>}

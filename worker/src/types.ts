@@ -38,6 +38,7 @@ export interface Bindings {
 
   // Business discovery feature controls (disabled unless explicitly enabled)
   MARKET_WATCH_ENABLED?: string;
+  MARKET_WATCH_DRY_RUN?: string;
   MARKET_FEEDS?: string;
   DISCOVERY_ENABLED?: string;
   DISCOVERY_SCHEDULER_ENABLED?: string;
@@ -61,6 +62,7 @@ export interface Bindings {
   BETTER_AUTH_URL?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
