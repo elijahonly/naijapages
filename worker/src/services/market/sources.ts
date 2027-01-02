@@ -14,8 +14,8 @@ export interface Source {
 export const sources: Source[] = [
   { id:'jiji', name:'Jiji', host:'jiji.ng', depth:8,
     pages:['/mobile-phones','/cars','/computers-and-laptops','/furniture','/tvs','/tablets','/shoes','/home-appliances'] },
-  { id:'selloff', name:'Selloff', host:'selloff.ng', depth:4,
-    pages:['/phones-and-tablets/mobile-phones','/electronics/tvs-and-accessories','/electronics/smart-devices','/'] },
+  { id:'selloff', name:'Selloff', host:'selloff.ng',
+    pages:['/products','/phones-and-tablets/mobile-phones','/electronics','/phones-and-tablets/tablets'] },
   { id:'jumia', name:'Jumia', host:'jumia.com.ng', www:true, depth:6,
     pages:['/smartphones/','/laptops/','/televisions/','/home-office-appliances/'] },
   { id:'konga', name:'Konga', host:'konga.com', www:true, requiresApproval:true, depth:4,
@@ -40,8 +40,9 @@ export type Candidate = { id:string; url:string; title:string; category:string; 
 export type Offer = Candidate & { price:number|null; ended:boolean };
 export type Fetch = (url:string, init:RequestInit) => Promise<Response>;
 export class SourceError extends Error {
-  constructor(message:string, readonly delay = hour, readonly isolated = false) { super(message); }
+  constructor(message:string, readonly delay = hour, readonly isolated = false, readonly status?: number) { super(message); }
 }
+export const botAgent = 'NaijaPagesBot/1.0 (+https://naijapages.com.ng/contact)';
 
 export function secureUrl(value:unknown, host:string) {
   if (typeof value !== 'string' || value.length > 1024 || /[\s\\]/.test(value)) return null;
@@ -70,13 +71,14 @@ export function connection(source:Source, env:Pick<Bindings,'MARKET_FEEDS'>) {
   } catch { return {mode:'invalid' as const}; }
 }
 
-export async function request(fetcher:Fetch,url:URL, max:number, token?:string|null) {
+export async function request(fetcher:Fetch,url:URL, max:number, feed?:{token:string|null}) {
   const controller = new AbortController();
   const timer = setTimeout(()=>controller.abort(), 6500);
   try {
     const res = await fetcher(url.href,{redirect:'manual',signal:controller.signal,
-      headers:{'User-Agent':'NaijaPagesBot/1.0 (+https://naijapages.com.ng/contact)',
-        ...(token ? { Authorization:'Bearer '+token } : {})}});
+      headers:{'User-Agent':botAgent,
+        'Accept': feed ? 'application/json' : url.pathname==='/robots.txt' ? 'text/plain,*/*;q=0.1' : 'text/html,application/xhtml+xml',
+        ...(feed?.token ? { Authorization:'Bearer '+feed.token } : {})}});
     if (res.status === 404 || res.status === 410) {
       await res.body?.cancel();
       return {status:res.status,body:''};
@@ -89,7 +91,7 @@ export async function request(fetcher:Fetch,url:URL, max:number, token?:string|n
           res.status===429 ? 'Source rate limit reached (HTTP 429). Waiting before retrying.' :
           'Source returned HTTP '+res.status+'. No automatic redirects.',
         Math.max(res.status===429 || res.status===403 ? 6*hour : hour,Number.isFinite(wait)?wait:0),
-        res.status >= 300 && res.status < 400 && !retry);
+        res.status >= 300 && res.status < 400 && !retry,res.status);
     }
     if (!res.body || Number(res.headers.get('content-length'))>max) {
       await res.body?.cancel();
@@ -104,11 +106,33 @@ export async function request(fetcher:Fetch,url:URL, max:number, token?:string|n
       if(size>max) { await reader.cancel(); throw new SourceError('Response too large.',hour,true); }
       body+=decoder.decode(value,{stream:true});
     }
-    return {status:200,body:body+decoder.decode()};
+    return {status:200,body:body+decoder.decode(),headers:res.headers};
   } catch(err) {
     if(err instanceof SourceError) throw err;
     throw new SourceError('Source unreachable or timed out. No removals.');
   } finally { clearTimeout(timer); }
+}
+
+export type SiteRules = {text:string; expires:number};
+
+// Reuse a small successful robots response only for the freshness period
+// published by Jiji. A rejected request must never fall back to stale rules.
+export async function readSiteRules(source: Source, fetcher: Fetch, now: number, previous?: SiteRules) {
+  if (source.id==='jiji' && previous && previous.expires>now && previous.expires<=now+6*hour &&
+      typeof previous.text==='string') {
+    return {allowed:robotRules(previous.text),cached:previous};
+  }
+  const response = await request(fetcher,new URL('/robots.txt',origin(source)),256000);
+  if (response.status===404) return {allowed:()=>true};
+  const allowed=robotRules(response.body);
+  if (source.id!=='jiji' || response.body.length>8192) return {allowed};
+  const policy=response.headers?.get('cache-control') ?? '';
+  const sent=Date.parse(response.headers?.get('date') ?? '');
+  const age=Math.max(Number(response.headers?.get('age') ?? 0),Number.isFinite(sent) ? (now-sent)/1000 : 0);
+  const lifetime=Number(policy.match(/(?:^|,)\s*max-age\s*=\s*"?(\d+)"?\s*(?:,|$)/i)?.[1]);
+  if (!Number.isFinite(lifetime) || !Number.isFinite(age) || age<0 || lifetime<=age ||
+      /no-cache|no-store|private/i.test(policy)) return {allowed};
+  return {allowed,cached:{text:response.body,expires:now+Math.min(6*hour,(lifetime-age)*1000)}};
 }
 
 // Match applicable groups, including wildcards and end anchors. Unknown bot
@@ -160,7 +184,7 @@ export const prohibited=/\b(?:weapon|pistol|gun|rifle|ammo|firearm|drugs?|cannab
 const pretty=(s:string)=>s.replace(/-/g,' ').replace(/\b\w/g,x=>x.toUpperCase());
 
 function sectionFor(slug: string) {
-  if (/\b(laptop|macbook|thinkpad|notebook|elitebook|pavilion|vivobook|chromebook)\b/.test(slug)) return 'computers-and-laptops';
+  if (/\b(laptop|macbook|thinkpad|notebook|elitebook|pavilion|vivobook|chromebook|dell-latitude|acer-nitro)\b/.test(slug)) return 'computers-and-laptops';
   if (/\b(sofa|chair|table|wardrobe|mattress|cabinet)\b/.test(slug)) return 'furniture';
   if (/\b(shoe[s]?|sneakers?|sandals?|heels?|slippers?)\b/.test(slug)) return 'shoes';
   if (/\b(television|smart-tv|tv|hdtv|oled|qled)\b/.test(slug)) return 'tvs';
@@ -194,12 +218,15 @@ function catalogueCandidate(source: Source, url: URL, page?: URL): Candidate | n
   return { id:source.id+':'+key, url:url.href, title, category, area:null };
 }
 
-function candidate(source:Source,url:URL,page?:URL):Candidate|null {
+function candidate(source:Source,url:URL,page?:URL,selloffCard=false):Candidate|null {
   if (url.pathname.length>230) return null;
   if (source.id !== 'jiji' && source.id !== 'selloff') return catalogueCandidate(source,url,page);
   if (prohibited.test(url.pathname)) return null;
   const jiji=source.id==='jiji' && url.pathname.match(/^\/([a-z0-9-]{2,48})\/([a-z-]+)\/([a-z0-9-]+)-([a-zA-Z0-9]{12,40})\.html$/i);
-  const selloff=source.id==='selloff' && url.pathname.match(/^\/([a-z0-9-]+)-(\d{2,12})\/?$/i);
+  // Some Selloff cards have no numeric id. A model number such as "20"
+  // must not collapse different products into one record.
+  const selloff=source.id==='selloff' && (url.pathname.match(/^\/([a-z0-9-]+)-(\d{4,8})\/?$/i)
+    || (selloffCard && url.pathname.match(/^\/([a-z0-9-]{3,140})\/?$/i)));
   const match=jiji||selloff;
   if(!match) return null;
   const slug=(jiji?jiji[3]:match[1]).toLowerCase();
@@ -220,7 +247,7 @@ function candidate(source:Source,url:URL,page?:URL):Candidate|null {
 // Always check the path that will be fetched, after dropping tracking parameters.
 export function discoverLinks(source:Source,body:string,allowed:(url:URL)=>boolean,page?: URL) {
   const links=new Map<string,Candidate>();
-  const add = (href: unknown) => {
+  const add = (href: unknown, selloffCard=false) => {
     if (typeof href !== 'string' || href.length > 512 || links.size >= 60) return;
     try {
       const url=secureUrl(new URL(href,page ?? origin(source)).href,source.host);
@@ -228,19 +255,19 @@ export function discoverLinks(source:Source,body:string,allowed:(url:URL)=>boole
       url.search=''; url.hash='';
       if (source.id==='payporte') url.pathname=url.pathname.replace(/^\/collections\/[a-z0-9-]+\/products\//i,'/products/');
       if(!allowed(url)) return;
-      const item=candidate(source,url,page);
+      const item=candidate(source,url,page,selloffCard);
       if(item && !links.has(item.id)) links.set(item.id,item);
     } catch { /* Bad URL, skip it. */ }
   };
   for(const match of body.matchAll(/<a\b[^>]{0,1800}?\shref\s*=\s*["']([^"']{1,512})["']/gi)) {
-    add(match[1]);
+    add(match[1],source.id==='selloff' && /\bproduct-card-stretched-link\b/i.test(match[0]));
     if(links.size>=60) break;
   }
   // Some storefronts provide a structured catalogue instead of rendered product cards.
   for (const entry of structuredData(body)) {
-    if (entry?.['@type']==='Product') add(entry.url);
+    if (entry?.['@type']==='Product') add(entry.url,true);
     if (entry?.['@type']!=='ItemList' || !Array.isArray(entry.itemListElement)) continue;
-    for (const row of entry.itemListElement.slice(0,120)) add(row?.url ?? row?.item?.url ?? row?.item);
+    for (const row of entry.itemListElement.slice(0,120)) add(row?.url ?? row?.item?.url ?? row?.item,true);
   }
   return [...links.values()];
 }
@@ -286,6 +313,26 @@ const availability = (value: unknown) => String(value ?? '').split('/').pop()!.t
 const sold = new Set(['outofstock','soldout','discontinued']);
 export const challenge = (body:string) => /<title[^>]*>[^<]*(?:access denied|just a moment|captcha|sign in|verify you are human|security check|attention required)/i.test(body);
 
+function selloffStatus(body:string, head:string, url:string, canonical:boolean) {
+  // Match only the primary item, excluding related cards and the permanent
+  // "Report as Unavailable" button on every Selloff detail page.
+  const start=body.search(/<h1\b[^>]{0,300}\bproduct-title\b/i);
+  if (start<0) return null;
+  const block=body.slice(start,start+32000).split(/<h2\b|<footer\b|related products|similar items|safety tips/i)[0]
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
+  const title=block.match(/^<h1\b[^>]*>([^<]{1,300})<\/h1>/i)?.[1].trim();
+  if (!title || !head.toLowerCase().endsWith('| selloff.ng')) return null;
+  if (!canonical) {
+    const slug=title.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+    const path=new URL(url).pathname.slice(1).replace(/\/$/,'');
+    if (!slug || head.split('|')[0].trim()!==title || (path!==slug && path.replace(/-\d{4,8}$/,'')!==slug)) return null;
+  }
+  if (/\b(sold out|out of stock|no longer available|item unavailable|item sold)\b/i.test(block)) return null;
+  const price=naira(block.match(/<span\b[^>]{0,300}\bfinal-price\b[^>]*>\s*(?:₦|&#8358;|NGN)\s*([\d,]+(?:\.\d+)?)/i)?.[1]);
+  const action=/<button\b(?![^>]*\bdisabled\b)[^>]{0,450}>\s*(?:Send Message to Seller|Buy with Escrow)\s*<\/button>/i.test(block);
+  return price && action ? {state:'live',price} as const : null;
+}
+
 export function pageStatus(source:Source, url:string, status:number, body:string) {
   if(status===404 || status===410) return {state:'gone',price:null} as const;
   if(status!==200 || challenge(body)) return null;
@@ -297,6 +344,10 @@ export function pageStatus(source:Source, url:string, status:number, body:string
   if(/\b(?:sold out|ad expired|ad removed|no longer available|listing expired|not found)\b/i.test(head)) return {state:'gone',price:null} as const;
   const products=structuredData(body).filter(entry=>entry['@type']==='Product');
   const primary=products.find(p=>productUrl(p.url,url)) ?? (products.length===1 && !products[0].url ? products[0] : null);
+  if (source.id==='selloff' && !primary?.offers) {
+    const card=selloffStatus(body,head,url,!!identity);
+    if (card) return card;
+  }
   if(!identity && !productUrl(primary?.url,url) && !body.includes(new URL(url).pathname)) return null;
 
   // Scope structured data to the primary product. A sold variant does not retire other sizes or colours.

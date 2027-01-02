@@ -2110,7 +2110,7 @@ test('manual 100 m sweep keeps its position as rows disappear and does not publi
 
 import { marketLinks, marketOverview, moderateMarket, previewWatchEnabled, runMarketWatch } from './services/market/watch';
 import { deferOnQuota, PREVIEW_PUBLIC_WRITE_BUDGET, previewRetryAt } from './services/market/previewQuota';
-import { categoryPage, connection, discoverLinks, hour, pageStatus, robotRules, secureUrl, sources as marketSources } from './services/market/sources';
+import { categoryPage, connection, discoverLinks, hour, pageStatus, readSiteRules, robotRules, secureUrl, sources as marketSources } from './services/market/sources';
 
 const marketAd='https://jiji.ng/ikeja/mobile-phones/apple-iphone-14-pro-128-gb-silver-aa1234bb5678cc99.html';
 const listingHtml='<title>Phone ▷ Price: ₦ 325,000 on Jiji.ng</title><link href="'+marketAd+'" rel="canonical">Show contact';
@@ -2549,4 +2549,112 @@ test('market watch honours a denied rules request, then checks saved offers befo
     assert.equal((await marketLinks(env,{})).items.length,1);
     assert.equal(await env.DB.prepare("SELECT cursor FROM market_sources WHERE id='jiji'").first('cursor'),'');
   } finally { await ctx.dispose(); }
+});
+
+test('Jiji reuses only explicitly fresh rules and never falls back to expired permissions',async()=>{
+  const jiji=marketSources.find(s=>s.id==='jiji')!;
+  const now=Date.now();
+  let hits=0;
+  const allowed=async(url:string,init:RequestInit)=>{
+    hits++;
+    assert.equal(url,'https://jiji.ng/robots.txt');
+    const headers=new Headers(init.headers);
+    assert.match(headers.get('user-agent')!,/^NaijaPagesBot/);
+    assert.match(headers.get('accept')!,/^text\/plain/);
+    return new Response('User-agent: *\nDisallow: /cars',{headers:{'Cache-Control':'public, max-age=3600',Age:'30'}});
+  };
+  const first=await readSiteRules(jiji,allowed,now);
+  assert.equal(first.cached?.expires,now+3570000);
+  const cached=await readSiteRules(jiji,allowed,now+1000,first.cached);
+  assert.equal(hits,1);
+  assert.equal(cached.allowed(new URL('https://jiji.ng/cars')),false);
+  await assert.rejects(readSiteRules(jiji,async()=>new Response('',{status:403}),now+3570000,first.cached),/403/);
+  for(const policy of ['no-store, max-age=60','private, max-age=60','no-cache','max-age=0','']) {
+    const rules=await readSiteRules(jiji,async()=>new Response('User-agent: *\nAllow: /',{headers:{'Cache-Control':policy}}),now);
+    assert.equal(rules.cached,undefined);
+  }
+});
+
+test('Jiji resumes gradually after a 403 without publishing unchecked offers or losing queued work',async()=>{
+  const ctx=await setupE2ED1({APP_ENV:'preview',MARKET_WATCH_ENABLED:'true',MARKET_WATCH_DRY_RUN:'false'});
+  const {env}=ctx;
+  const now=Date.now();
+  const ads=Array.from({length:30},(_,i)=>marketAd.replace('cc99','cc'+String(i).padStart(2,'0')));
+  let rules=0,products=0,scans=0;
+  const fake=async(url:string)=>{
+    if(url.endsWith('/robots.txt')) {
+      rules++;
+      return new Response('User-agent: *\nAllow: /',{headers:{'Cache-Control':'max-age=7200'}});
+    }
+    if (!url.endsWith('.html')) {
+      scans++;
+      return new Response(ads.map(ad=>'<a href="'+ad+'">ad</a>').join(''));
+    }
+    if (++products===1) return new Response('Access denied',{status:403,headers:{'Retry-After':'25200'}});
+    return new Response(listingHtml.replace(marketAd,url));
+  };
+  const run=(hours:number)=>runMarketWatch(env,'jiji',fake,now+hours*hour,true);
+  try {
+    const denied=await run(0);
+    assert.match(denied!.note,/403/);
+    assert.equal(denied?.rowsWritten,2);
+    assert.equal(products,1);
+    assert.equal((await marketOverview(env)).sources.find(s=>s.id==='jiji')!.queued,30);
+    assert.equal((await marketLinks(env,{})).items.length,0);
+    await assert.rejects(run(6),/cooling down/);
+    const before=scans;
+    assert.equal((await run(7))?.active,4);
+    assert.equal(rules,2,'denial invalidates even successful cached rules');
+    assert.equal((await run(7.5))?.active,8);
+    assert.equal((await run(8))?.active,16);
+    assert.equal(scans,before,'no more catalogue requests while the backlog fills recovery batches');
+    assert.equal(rules,2);
+    assert.equal((await run(8.5))?.active,2);
+    assert.equal((await marketOverview(env)).sources.find(s=>s.id==='jiji')!.active,30);
+  } finally {await ctx.dispose();}
+});
+
+test('Selloff recognises current card URLs, primary price and enabled seller actions',()=>{
+  const source=marketSources.find(s=>s.id==='selloff')!;
+  const url='https://selloff.ng/iphone-12-pro-max-13024';
+  const cards=['iphone-12-pro-max-13024','iphone-12-pro-max-13024','infinix-smart-20','iphone-20','dell-latitude-3190-2in1'];
+  const page=categoryPage(source,0);
+  assert.equal(page.href,'https://selloff.ng/products');
+  const found=discoverLinks(source,cards.map(s=>'<a class="product-card-stretched-link" href="/'+s+'"> Item </a>').join('')+
+    '<a href="/iphone-17">Unrelated navigation</a>',()=>true,page);
+  assert.deepEqual(found.map(r=>r.id),['selloff:13024','selloff:infinix-smart-20','selloff:iphone-20','selloff:dell-latitude-3190-2in1']);
+  const html='<title>iPhone 12 Pro max | Selloff.ng</title><h1 class="product-title">iPhone 12 Pro max</h1>'+
+    '<span class="final-price">₦380,000.00</span><span class="original-price">₦450,000.00</span>'+
+    '<button>Send Message to Seller</button><button>Report as Unavailable</button>';
+  assert.deepEqual(pageStatus(source,url,200,html),{state:'live',price:380000});
+  assert.equal(pageStatus(source,url,200,html.replace('<button>','<button disabled>')),null);
+  assert.equal(pageStatus(source,url,200,html.replace('final-price','old-price')),null);
+  assert.equal(pageStatus(source,url,200,html.replace('<button>','<h2>Related products</h2><button>')),null);
+  assert.equal(pageStatus(source,url,200,'<link rel="canonical" href="https://selloff.ng/other">'+html),null);
+  assert.equal(pageStatus(source,'https://selloff.ng/iphone-14',200,html),null);
+  assert.equal(pageStatus(source,url,200,'<div id="root"></div>'),null);
+});
+
+test('Konga requires an explicit connection and imports an approved feed without scraping',async()=>{
+  const ctx=await setupE2ED1({MARKET_WATCH_ENABLED:'true'});
+  const {env}=ctx;
+  const now=Date.now();
+  const product='https://www.konga.com/product/vivobook-laptop-6855237';
+  let calls=0;
+  const fake=async(url:string,init:RequestInit)=>{
+    calls++;
+    assert.equal(url,'https://affiliate.konga.com/test-catalogue');
+    assert.equal(new Headers(init.headers).get('accept'),'application/json');
+    return Response.json({complete:true,items:[{id:'6855237',title:'Vivobook Laptop',category:'Electronics & Appliances',
+      price:500000,currency:'NGN',availability:'in_stock',url:product}]});
+  };
+  try {
+    await assert.rejects(runMarketWatch(env,'konga',fake,now),/awaiting a feed/);
+    assert.equal(calls,0);
+    const configured={...env,MARKET_FEEDS:JSON.stringify({konga:{url:'https://affiliate.konga.com/test-catalogue'}})};
+    assert.equal((await runMarketWatch(configured,'konga',fake,now))?.active,1);
+    assert.equal(calls,1);
+    assert.equal((await marketLinks(configured,{source:'konga'})).items[0].url,product);
+    assert.equal((await marketLinks(env,{source:'konga'})).items.length,0);
+  } finally {await ctx.dispose();}
 });

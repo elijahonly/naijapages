@@ -1,7 +1,7 @@
 import { MARKET_PAGE_SIZE, MARKET_PREVIEW_SIZE, marketAreas, marketState, priceBounds } from '../../../../src/data/marketFilters';
 import { ValidationError } from '../../lib/validation';
 import type { AuthSessionUser, Bindings } from '../../types';
-import { categoryPage, challenge, connection, discoverLinks, hour, origin, pageStatus, request, robotRules, secureUrl, SourceError, sources, type Candidate, type Fetch } from './sources';
+import { categoryPage, challenge, connection, discoverLinks, hour, origin, pageStatus, readSiteRules, request, secureUrl, SourceError, sources, type Candidate, type Fetch, type SiteRules } from './sources';
 import { readFeed } from './feed';
 import { previewBudget } from './previewQuota';
 
@@ -19,10 +19,13 @@ type FirstCheck = Pending & {
 function selectChecks(live:QueueItem[], queued:QueueItem[], retries:QueueItem[], limit:number) {
   // Reserve slots for rechecks and retrying uncertain links. Fill any unused
   // slots with new links first, then the oldest remaining rechecks.
+  const current = Math.min(12,Math.floor(limit * 0.6));
+  const retry = limit >= 10 ? 2 : 1;
   const checks = [
-    ...live.slice(0,12), ...retries.slice(0,2), ...queued,
-    ...live.slice(12), ...retries.slice(2),
-  ].slice(0,CHECK_LIMIT);
+    ...live.slice(0,current), ...retries.slice(0,retry), ...queued,
+    ...live.slice(current), ...retries.slice(retry),
+  ].slice(0,Math.min(limit,CHECK_LIMIT));
+  if (limit<=CHECK_LIMIT) return checks;
   // Only spend the additional scheduled capacity on first checks.
   const used = checks.filter(item => queued.includes(item)).length;
   return checks.concat(queued.slice(used, used + limit - CHECK_LIMIT));
@@ -47,12 +50,18 @@ type Summary=typeof zero & {note:string};
 // promoted to indexed rows only after a check or an explicit moderation action.
 function cursorOf(row:State,mode:string) {
   let offset = '', start = 0;
+  let rules: SiteRules | undefined;
+  let recovery = 0;
   const pending = new Map<string,Pending>();
   try {
     const state=JSON.parse(row.cursor);
     if (state.mode === mode) {
       offset = String(state.offset || '');
       start = Number(state.start) || 0;
+      if (row.id==='jiji' && mode==='index') {
+        rules=state.rules;
+        if ([4,8,16].includes(state.recovery)) recovery=state.recovery;
+      }
     }
     if (Array.isArray(state.pending)) {
       for (const item of state.pending.slice(0, QUEUE_LIMIT)) {
@@ -62,7 +71,7 @@ function cursorOf(row:State,mode:string) {
       }
     }
   } catch { /* First run. */ }
-  return {offset,start,pending};
+  return {offset,start,pending,rules,recovery};
 }
 
 export async function runMarketWatch(env:MarketBindings,manual?:string,fetcher:Fetch=fetch,now=Date.now(),scheduled=false) {
@@ -89,7 +98,12 @@ export async function runMarketWatch(env:MarketBindings,manual?:string,fetcher:F
   const source=sources.find(s=>s.id===row.id)!;
   const conn=connection(source,env);
   const lease=crypto.randomUUID();
-  const limit = scheduled && env.APP_ENV === 'preview' ? SCHEDULED_PREVIEW_LIMIT : CHECK_LIMIT;
+  const {offset,start,pending,rules,recovery}=cursorOf(row,conn.mode);
+  const jiji = row.id==='jiji' && conn.mode==='index';
+  const normal = scheduled && env.APP_ENV === 'preview' ? SCHEDULED_PREVIEW_LIMIT : CHECK_LIMIT;
+  // Previously blocked sources restart gradually, including pre-upgrade failures.
+  const ramp = jiji ? (row.failures ? 4 : recovery) : 0;
+  const limit = ramp || normal;
   const budget = env.APP_ENV === 'preview' && conn.mode === 'index'
     ? previewBudget(now,limit,SCHEDULED_PREVIEW_LIMIT,row.last_result) : null;
   const claim=await db.prepare('UPDATE market_sources SET lease=?,lease_until=? WHERE id=? AND '+eligible+
@@ -100,7 +114,7 @@ export async function runMarketWatch(env:MarketBindings,manual?:string,fetcher:F
     return null;
   }
   const writes:D1PreparedStatement[]=[];
-  const {offset,start,pending}=cursorOf(row,conn.mode);
+  let cachedRules: SiteRules | undefined;
   const hadPending = pending.size > 0;
   const firstChecks: FirstCheck[] = [];
   const summary:Summary={...zero,note:''};
@@ -130,12 +144,13 @@ export async function runMarketWatch(env:MarketBindings,manual?:string,fetcher:F
       summary.note=batch.next?'Feed page checked. More pages scheduled.':'Complete feed checked.';
     } else if(conn.mode==='index') {
       stage = 'Site rules (robots.txt)';
-      const rules = await request(fetcher, new URL('/robots.txt', origin(source)), 256000);
-      const allowed = rules.status === 404 ? () => true : robotRules(rules.body);
+      const {allowed,cached}=await readSiteRules(source,fetcher,now,row.failures ? undefined : rules);
+      cachedRules=cached;
       let lastRequest = Date.now();
+      const spacing = jiji ? (ramp ? 4000 : 2500) : 1000;
       const get = async (url: URL) => {
         // Keep public requests sequential, at most one start per second. Tests inject a local transport.
-        const wait = lastRequest + 1000 - Date.now();
+        const wait = lastRequest + spacing - Date.now();
         if (fetcher === fetch && wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
         lastRequest = Date.now();
         const response = await request(fetcher, url, 2_800_000);
@@ -184,6 +199,9 @@ export async function runMarketWatch(env:MarketBindings,manual?:string,fetcher:F
         let page;
         try { page = await get(url); }
         catch (err) {
+          // A refusal is about access, not the state of this offer. Keep
+          // the link in its current queue until the source can be checked.
+          if (err instanceof SourceError && (err.status===403 || err.status===429)) throw err;
           if (!recordFirst('queued',now+hour)) push('UPDATE market_links SET last_checked=?,due=? WHERE id=? AND '+claimed,now,now+hour,item.id);
           summary.uncertain++;
           if (err instanceof SourceError && err.isolated) return;
@@ -214,8 +232,9 @@ export async function runMarketWatch(env:MarketBindings,manual?:string,fetcher:F
         if (!hasTime()) break;
         await verify(item);
       }
-      const capacity = Math.min(DISCOVERY_LIMIT, QUEUE_LIMIT - queued.length);
+      const capacity = ramp && saved.length>=limit ? 0 : Math.min(DISCOVERY_LIMIT, QUEUE_LIMIT - queued.length);
       const paths: string[] = [];
+      let dynamicCatalogue=false;
       const pageCount = source.pages!.length * (source.depth ?? 1);
       let index = Math.max(0, Math.floor(Number(offset) || 0)) % pageCount;
       const advance = () => {
@@ -224,7 +243,7 @@ export async function runMarketWatch(env:MarketBindings,manual?:string,fetcher:F
       };
       // Only advance the cursor after processing a page. Failed network requests
       // resume at the same page. Redirects and restricted paths are never followed.
-      for (let i = 0; i < Math.min(2, pageCount) && summary.found < capacity && hasTime(); i++) {
+      for (let i = 0; i < Math.min(ramp ? 1 : 2, pageCount) && summary.found < capacity && hasTime(); i++) {
         const page = categoryPage(source, index);
         if (!allowed(page)) {
           paths.push(page.pathname + ' (restricted)');
@@ -242,6 +261,8 @@ export async function runMarketWatch(env:MarketBindings,manual?:string,fetcher:F
         }
         paths.push(page.pathname + page.search);
         const links = discoverLinks(source, result.body, allowed, page);
+        if (row.id==='selloff' && !links.length && /<script\b/i.test(result.body) &&
+            !/product-card-stretched-link|application\/ld\+json/i.test(result.body)) dynamicCatalogue=true;
         if (links.length) {
           const existing = await db.prepare('SELECT id FROM market_links WHERE id IN (SELECT value FROM json_each(?))')
             .bind(JSON.stringify(links.map(l=>l.id))).all<{id:string}>();
@@ -259,7 +280,9 @@ export async function runMarketWatch(env:MarketBindings,manual?:string,fetcher:F
       }
       summary.note = paths.length ? 'Scanned ' + paths.join(', ') + '.' : 'Working through the saved queue.';
       if (!summary.found && !queued.length && !rechecks.results.length && !retries.results.length) {
-        summary.note += ' No new product links. This site may need a catalogue feed.';
+        summary.note += dynamicCatalogue
+          ? ' Selloff returned a JavaScript page without product cards. A rendered catalogue or approved feed is needed.'
+          : ' No new product links. This site may need a catalogue feed.';
       }
       for (const item of queued.slice(firstNew, firstNew + limit - saved.length)) {
         if (!hasTime()) break;
@@ -272,6 +295,9 @@ export async function runMarketWatch(env:MarketBindings,manual?:string,fetcher:F
     failed=true;
     delay=Math.max(err instanceof SourceError?err.delay:hour,Math.min(12,2**Math.min(row.failures,4))*hour);
     summary.note=stage + ' — ' + (err instanceof SourceError?err.message:'Unexpected response. Check the source configuration.');
+    if (jiji && err instanceof SourceError && err.status===403) {
+      summary.note+=' Saved checks are on hold. Repeated denials may require Jiji to approve NaijaPagesBot or supply a feed.';
+    }
   }
   // At this point each public-page statement updates one existing link.
   const report = budget ? {...summary,...budget.report(firstChecks.length,writes.length)} : summary;
@@ -283,10 +309,16 @@ export async function runMarketWatch(env:MarketBindings,manual?:string,fetcher:F
       "value->>'status',value->>'created',CASE WHEN value->>'status'='live' THEN ? ELSE 0 END,?,value->>'due',value->>'misses' "+
       "FROM json_each(?) WHERE "+claimed,row.id,now,now,JSON.stringify(firstChecks));
   }
-  if (hadPending || pending.size) {
+  if (hadPending || pending.size || (jiji && (rules || cachedRules || recovery || ramp))) {
     const state = next ? JSON.parse(next) : {};
     state.pending = pending.size ? [...pending.values()] : undefined;
+    if (jiji) {
+      state.rules=failed ? undefined : cachedRules;
+      state.recovery=!failed && ramp && ramp<16 ? ramp*2 : undefined;
+      if (state.rules || state.recovery) state.mode='index';
+    }
     next = JSON.stringify(state);
+    if (next==='{}') next='';
   }
   // Include elapsed time so long batches never shorten Retry-After.
   const finished = now + (fetcher === fetch ? Date.now() - beganAt : 0);

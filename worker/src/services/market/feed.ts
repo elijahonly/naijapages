@@ -6,7 +6,7 @@ type Feed = Extract<ReturnType<typeof connection>,{mode:'feed'}>;
 // infer a withdrawal from an individual page or an empty, invalid response.
 export async function readFeed(source:Source,feed:Feed,cursor:string,fetcher:Fetch) {
   if(cursor) feed.url.searchParams.set('cursor',cursor);
-  const res=await request(fetcher,feed.url,1_500_000,feed.token);
+  const res=await request(fetcher,feed.url,1_500_000,feed);
   const invalid=()=>new SourceError('Expected a complete NGN feed or a valid page with a new cursor.');
   if(res.status!==200) throw invalid();
   let data;
